@@ -1,26 +1,52 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { fmtDayTime } from "./format";
 import { useStore } from "./store";
-import type { GnssSnapshot, NetOutagesSnapshot } from "./types";
-import type { AirspaceSnapshot, LocalAlert, LocalAlertsSnapshot, LocalCategory, Notam, NotamCategory, UaThreatsSnapshot } from "./types";
+import type {
+  AirspaceSnapshot,
+  BalticSnapshot,
+  BorderSnapshot,
+  EnvironmentSnapshot,
+  GnssSnapshot,
+  LocalAlert,
+  LocalAlertsSnapshot,
+  LocalCategory,
+  NetOutagesSnapshot,
+  Notam,
+  NotamCategory,
+  PseSnapshot,
+  UaThreatsSnapshot,
+} from "./types";
 
-/** GET `path` every `ms` while the tab is visible; the last good answer stays on errors. */
-function usePolled<T>(path: string, ms: number, apply: (data: T) => void) {
+/**
+ * Fetches `path` immediately when the server pushes a new WebSocket revision (`feedRevs[revKey]`),
+ * with calm fallback polling (`ms` when offline, `2.5 * ms` when WS is live) while the tab is visible.
+ */
+function usePolled<T>(path: string, ms: number, apply: (data: T) => void, revKey?: string) {
+  const rev = useStore((s) => (revKey ? s.feedRevs[revKey] : undefined));
+  const lastRev = useRef<string | undefined>(undefined);
+  const inflight = useRef(false);
+
   useEffect(() => {
     let stop = false;
     let t: ReturnType<typeof setTimeout> | undefined;
+    const loadNow = async () => {
+      if (stop || inflight.current || document.visibilityState !== "visible") return;
+      inflight.current = true;
+      try {
+        const base = (useStore.getState().backendUrl || "").replace(/\/$/, "");
+        const r = await fetch(`${base}${path}`);
+        if (r.ok && !stop) apply((await r.json()) as T);
+      } catch {
+        /* keep the last snapshot (or Service Worker offline cache) */
+      } finally {
+        inflight.current = false;
+      }
+    };
     const tick = async () => {
       if (stop) return;
-      if (document.visibilityState === "visible") {
-        try {
-          const base = (useStore.getState().backendUrl || "").replace(/\/$/, "");
-          const r = await fetch(`${base}${path}`);
-          if (r.ok && !stop) apply((await r.json()) as T);
-        } catch {
-          /* keep the last snapshot */
-        }
-      }
-      if (!stop) t = setTimeout(tick, ms);
+      await loadNow();
+      const wsHealthy = !useStore.getState().offline && !!revKey;
+      if (!stop) t = setTimeout(tick, wsHealthy ? Math.round(ms * 2.5) : ms);
     };
     void tick();
     const onVis = () => {
@@ -35,7 +61,22 @@ function usePolled<T>(path: string, ms: number, apply: (data: T) => void) {
       clearTimeout(t);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [path, ms, apply]);
+  }, [path, ms, apply, revKey]);
+
+  useEffect(() => {
+    if (!rev || rev === lastRev.current) return;
+    const isInitial = lastRev.current === undefined;
+    lastRev.current = rev;
+    if (isInitial) return; // initial mount already fetched above
+    if (document.visibilityState !== "visible") return;
+    const base = (useStore.getState().backendUrl || "").replace(/\/$/, "");
+    fetch(`${base}${path}`)
+      .then((r) => (r.ok ? (r.json() as Promise<T>) : null))
+      .then((d) => {
+        if (d) apply(d);
+      })
+      .catch(() => undefined);
+  }, [rev, path, apply]);
 }
 
 const applyUa = (d: UaThreatsSnapshot) => useStore.getState().setUaThreats(d);
@@ -43,14 +84,22 @@ const applyLocal = (d: LocalAlertsSnapshot) => useStore.getState().setLocalAlert
 const applyNet = (d: NetOutagesSnapshot) => useStore.getState().setNetOutages(d);
 const applyGnss = (d: GnssSnapshot) => useStore.getState().setGnss(d);
 const applyAirspace = (d: AirspaceSnapshot) => useStore.getState().setAirspace(d);
+const applyPse = (d: PseSnapshot) => useStore.getState().setPse(d);
+const applyBaltic = (d: BalticSnapshot) => useStore.getState().setBaltic(d);
+const applyEnv = (d: EnvironmentSnapshot) => useStore.getState().setEnvironment(d);
+const applyBorder = (d: BorderSnapshot) => useStore.getState().setBorder(d);
 
-/** Map side feeds. The server polls each upstream on its own schedule; these only read its snapshot. */
+/** Map & resilience side feeds: driven by WebSocket revisions with fallback timer. */
 export function useMapFeeds() {
-  usePolled("/api/ua-threats", 30_000, applyUa);
-  usePolled("/api/local-alerts", 120_000, applyLocal);
-  usePolled("/api/airspace", 300_000, applyAirspace);
-  usePolled("/api/net-outages", 300_000, applyNet);
-  usePolled("/api/gnss", 120_000, applyGnss);
+  usePolled("/api/ua-threats", 30_000, applyUa, "ua");
+  usePolled("/api/local-alerts", 120_000, applyLocal, "local");
+  usePolled("/api/airspace", 300_000, applyAirspace, "airspace");
+  usePolled("/api/net-outages", 300_000, applyNet, "net");
+  usePolled("/api/gnss", 120_000, applyGnss, "gnss");
+  usePolled("/api/pse", 300_000, applyPse, "pse");
+  usePolled("/api/baltic", 300_000, applyBaltic, "baltic");
+  usePolled("/api/environment", 300_000, applyEnv, "env");
+  usePolled("/api/border", 120_000, applyBorder, "border");
 }
 
 // ---- local alerts ----------------------------------------------------------------------------

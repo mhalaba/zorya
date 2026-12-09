@@ -1,8 +1,11 @@
-/** Shared helpers for the ingest modules: capped HTTP fetches, RSS/Atom, Warsaw time, voivodeships from text. */
+/** Shared helpers for the ingest modules: capped HTTP fetches, SSRF-safe redirects, RSS/Atom, Warsaw time, voivodeships from text. */
 
-export const UA = "Zorya/0.1 (unofficial fusion; not an official warning system; +https://zorya.website)";
+import { assertSafeUpstreamUrl } from "./security.mjs";
+
+export const UA = "Zorya/0.2 (unofficial fusion; not an official warning system; +https://zorya.website)";
 /** Upstream answers above this are refused: a broken or hostile source must not exhaust memory. */
 export const MAX_BODY = 8 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
 
 async function readCapped(r, max) {
   const len = Number(r.headers.get("content-length"));
@@ -24,17 +27,47 @@ async function readCapped(r, max) {
   return Buffer.concat(chunks).toString("utf8");
 }
 
-/** fetch with a timeout and a body cap; returns the text. Non-2xx → Error("HTTP nnn"). */
-export async function fetchText(url, { timeout = 12000, max = MAX_BODY, method = "GET", headers = {}, body } = {}) {
+/**
+ * fetch with a timeout, body cap, and SSRF-safe manual redirect following (blocks redirects to private/link-local IPs).
+ * Non-2xx → Error("HTTP nnn"). Pass `allowPrivate: true` only for explicit local host telemetry.
+ */
+export async function fetchText(
+  url,
+  { timeout = 12000, max = MAX_BODY, method = "GET", headers = {}, body, allowPrivate = false, lookup } = {}
+) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeout);
   try {
-    const r = await fetch(url, { method, body, signal: ctrl.signal, headers: { "User-Agent": UA, ...headers } });
-    if (!r.ok) {
-      await r.body?.cancel().catch(() => undefined);
-      throw new Error(`HTTP ${r.status}`);
+    let curUrl = String(url);
+    let curMethod = method;
+    let curBody = body;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      await assertSafeUpstreamUrl(curUrl, { allowPrivate, ...(lookup ? { lookup } : {}) });
+      const r = await fetch(curUrl, {
+        method: curMethod,
+        body: curBody,
+        redirect: "manual",
+        signal: ctrl.signal,
+        headers: { "User-Agent": UA, ...headers },
+      });
+      if (r.status >= 300 && r.status < 400) {
+        await r.body?.cancel().catch(() => undefined);
+        const loc = r.headers.get("location");
+        if (!loc || hop === MAX_REDIRECTS) throw new Error(`HTTP ${r.status}`);
+        curUrl = new URL(loc, curUrl).toString();
+        if (r.status === 303 || ((r.status === 301 || r.status === 302) && curMethod === "POST")) {
+          curMethod = "GET";
+          curBody = undefined;
+        }
+        continue;
+      }
+      if (!r.ok) {
+        await r.body?.cancel().catch(() => undefined);
+        throw new Error(`HTTP ${r.status}`);
+      }
+      return await readCapped(r, max);
     }
-    return await readCapped(r, max);
+    throw new Error("za dużo przekierowań");
   } catch (e) {
     if (e?.name === "AbortError") throw new Error("timeout");
     // undici hides the reason ("fetch failed"); the diode should say ENOTFOUND / ECONNRESET / cert error.

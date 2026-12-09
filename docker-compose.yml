@@ -3,6 +3,15 @@ services:
     build: .
     container_name: zorya
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 256
     ports:
       # Loopback only: cloudflared (host network) and local tools reach 127.0.0.1:8787; nothing on the LAN/internet directly.
       - "127.0.0.1:8787:8787"
@@ -13,6 +22,8 @@ services:
       VAPID_SUBJECT: mailto:admin@sietch.lan
       ZORYA_DATA_DIR: /app/data
       ZORYA_ARCHIVE_DAYS: "180"
+      ZORYA_TRUST_CF: ${ZORYA_TRUST_CF:-1}
+      ZORYA_POW_BITS: ${ZORYA_POW_BITS:-15}
       # MAPA.UA missile layer; set MAPAUA_ENABLED=0 in .env and `docker compose up -d` to switch it off.
       MAPAUA_ENABLED: ${MAPAUA_ENABLED:-1}
       # Own UA air-threat tracker (public Telegram previews, server/uatracker); 0 switches the own ingest off.
@@ -21,22 +32,36 @@ services:
       UA_TRACKER_FALLBACK_MAPAUA: ${UA_TRACKER_FALLBACK_MAPAUA:-1}
       # NEPTUN off by default: the own engine reads NEPTUN's published channel registry directly.
       UA_TRACKER_FALLBACK_NEPTUN: ${UA_TRACKER_FALLBACK_NEPTUN:-0}
-      # NOTAM layer (FAA NOTAM Search, FIR EPWW, every 30 min); 0 switches it off.
+      # NOTAM layer (Autorouter / FAA NMS / FAA Search, FIR EPWW, every 30 min); 0 switches it off.
       ZORYA_NOTAM_ENABLED: ${ZORYA_NOTAM_ENABLED:-1}
       ZORYA_NOTAM_LOCATIONS: ${ZORYA_NOTAM_LOCATIONS:-EPWW}
-      # Optional: permanent P/R/D/TSA/TRA areas from OpenAIP (free key), extra local-alert feeds (JSON),
-      # and a shared secret for the LAN-only drone archive. Keep the values in .env, not here.
+      AUTOROUTER_CLIENT_ID: ${AUTOROUTER_CLIENT_ID:-}
+      AUTOROUTER_CLIENT_SECRET: ${AUTOROUTER_CLIENT_SECRET:-}
+      # Optional: permanent P/R/D/TSA/TRA areas from OpenAIP (free key), Cloudflare Radar, NASA FIRMS, extra feeds,
+      # and a shared secret for the LAN-only drone archive & metrics. Keep values in .env, not here.
       OPENAIP_API_KEY: ${OPENAIP_API_KEY:-}
+      CF_RADAR_TOKEN: ${CF_RADAR_TOKEN:-}
+      NASA_FIRMS_KEY: ${NASA_FIRMS_KEY:-}
       ZORYA_LOCAL_FEEDS: ${ZORYA_LOCAL_FEEDS:-}
       ZORYA_ARCHIVE_TOKEN: ${ZORYA_ARCHIVE_TOKEN:-}
+      ZORYA_REQUIRE_ARCHIVE_TOKEN: ${ZORYA_REQUIRE_ARCHIVE_TOKEN:-0}
     volumes:
       - ./data:/app/data
 
   zorya-tunnel:
     # Pinned; bump deliberately (https://github.com/cloudflare/cloudflared/releases).
+    # Note: uses host network because the Cloudflare Zero Trust ingress rule points to http://127.0.0.1:8787;
+    # if you change the Zero Trust ingress URL to http://zorya:8787, you can remove `network_mode: host`.
     image: cloudflare/cloudflared:2026.10.0
     container_name: zorya-tunnel
     restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
     network_mode: host
     env_file:
       - .env

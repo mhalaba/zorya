@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadLiveReportsFromDb, saveLiveReportToDb, withdrawLiveReportInDb } from "./state-db.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const fixtureDir = path.join(root, "brand/04-ux/sample-data");
@@ -206,6 +207,33 @@ const REPORT_BOX = { minLat: 48.5, maxLat: 55.5, minLon: 13.5, maxLon: 24.8 };
 
 const reports = [];
 
+/** Hydrate active (<24 h) civic reports from SQLite after startup. */
+export function hydrateReportsFromDb(now = Date.now()) {
+  const saved = loadLiveReportsFromDb(now - REPORT_KEEP_MS);
+  if (!saved.length) return 0;
+  const known = new Set(reports.map((r) => r.id));
+  let added = 0;
+  for (const r of saved) {
+    if (!known.has(r.id)) {
+      reports.push(r);
+      known.add(r.id);
+      added++;
+    }
+  }
+  pruneReports(now);
+  return added;
+}
+
+/** Public list of active non-withdrawn civic reports (already 500 m rounded, no IPs). */
+export function activeReports(now = Date.now()) {
+  pruneReports(now);
+  return reports
+    .filter((r) => r.state === "sent")
+    .slice(-200)
+    .reverse()
+    .map(({ id, kind, observed_at, location, note, area_id }) => ({ id, kind, observed_at, location, note, area_id }));
+}
+
 /** 500 m grid, so a stored report never carries a precise home address (README promise, enforced here). */
 function round500(lat, lon) {
   const dLat = 500 / 111_320;
@@ -248,7 +276,13 @@ export function addReport(body) {
   pruneReports(now);
   const id = `r-${crypto.randomUUID()}`;
   const withdraw_until = new Date(now + WITHDRAW_MS).toISOString();
-  reports.push({ ...clean, id, state: "sent", received_at: now, withdraw_until });
+  const entry = { ...clean, id, state: "sent", received_at: now, withdraw_until };
+  reports.push(entry);
+  try {
+    saveLiveReportToDb(entry);
+  } catch {
+    /* best effort */
+  }
   return { id, withdraw_until, report: clean };
 }
 
@@ -257,5 +291,10 @@ export function withdrawReport(id) {
   if (!r) return false;
   if (new Date(r.withdraw_until) < new Date()) return false;
   r.state = "withdrawn";
+  try {
+    withdrawLiveReportInDb(id);
+  } catch {
+    /* best effort */
+  }
   return true;
 }

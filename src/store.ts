@@ -10,10 +10,28 @@ import type {
   UserReport,
   WatchedArea,
 } from "./model";
-import type { GnssSnapshot, NetOutagesSnapshot } from "./types";
-import type { AirspaceSnapshot, FusionState, HistoryBundle, Lang, LocalAlertsSnapshot, LocalCategory, Place, PlaceInfo, UaThreatsSnapshot } from "./types";
+import type {
+  AirspaceSnapshot,
+  AppTab,
+  BalticSnapshot,
+  BorderSnapshot,
+  EnvironmentSnapshot,
+  FeedRevs,
+  FusionState,
+  GnssSnapshot,
+  HistoryBundle,
+  Lang,
+  LayerPreset,
+  LocalAlertsSnapshot,
+  LocalCategory,
+  NetOutagesSnapshot,
+  Place,
+  PlaceInfo,
+  PseSnapshot,
+  UaThreatsSnapshot,
+} from "./types";
 
-export type OverlayKey = "notamOn" | "zonesOn" | "localOn" | "netOn" | "gnssOn";
+export type OverlayKey = "notamOn" | "zonesOn" | "localOn" | "netOn" | "gnssOn" | "balticOn" | "camerasOn" | "borderOn";
 /** Side panel with a full list (opened from the quick chips or the layer menu). */
 export type ListPanel = "notam" | "local" | null;
 
@@ -45,6 +63,7 @@ interface Settings {
   notifyObserwacja: boolean;
   notifyOdwolanie: boolean;
   quiet: QuietHours;
+  quietEnabled: boolean;
   sourceOn: Record<string, boolean>;
   onboardingDone: boolean;
   notifyGranted: boolean;
@@ -70,10 +89,27 @@ interface Settings {
   zonesOn: boolean;
   netOn: boolean;
   gnssOn: boolean;
+  balticOn: boolean;
+  camerasOn: boolean;
+  borderOn: boolean;
   netOutages: NetOutagesSnapshot | null;
   gnss: GnssSnapshot | null;
+  pse: PseSnapshot | null;
+  baltic: BalticSnapshot | null;
+  environment: EnvironmentSnapshot | null;
+  border: BorderSnapshot | null;
+  feedRevs: FeedRevs;
+  appTab: AppTab;
   setNetOutages: (t: NetOutagesSnapshot | null) => void;
   setGnss: (t: GnssSnapshot | null) => void;
+  setPse: (t: PseSnapshot | null) => void;
+  setBaltic: (t: BalticSnapshot | null) => void;
+  setEnvironment: (t: EnvironmentSnapshot | null) => void;
+  setBorder: (t: BorderSnapshot | null) => void;
+  setFeedRevs: (r: FeedRevs) => void;
+  setAppTab: (tab: AppTab) => void;
+  setQuietEnabled: (v: boolean) => void;
+  applyLayerPreset: (preset: LayerPreset) => void;
   localOn: boolean;
   localCats: Record<LocalCategory, boolean>;
   /** Gminy with push notifications (by their powiat's level). */
@@ -211,6 +247,7 @@ export const useStore = create<Store>()(
       notifyObserwacja: false,
       notifyOdwolanie: true,
       quiet: { from: "22:00", to: "06:00" },
+      quietEnabled: true,
       sourceOn: { zgloszenia: true, radio_ews: false },
       onboardingDone: false,
       notifyGranted: false,
@@ -235,10 +272,70 @@ export const useStore = create<Store>()(
       zonesOn: true,
       netOn: true,
       gnssOn: true,
+      balticOn: true,
+      camerasOn: true,
+      borderOn: true,
       netOutages: null,
       gnss: null,
+      pse: null,
+      baltic: null,
+      environment: null,
+      border: null,
+      feedRevs: {},
+      appTab: "mapa",
       setNetOutages: (netOutages) => set({ netOutages }),
       setGnss: (gnss) => set({ gnss }),
+      setPse: (pse) => set({ pse }),
+      setBaltic: (baltic) => set({ baltic }),
+      setEnvironment: (environment) => set({ environment }),
+      setBorder: (border) => set({ border }),
+      setFeedRevs: (feedRevs) => set({ feedRevs }),
+      setAppTab: (appTab) => set({ appTab }),
+      setQuietEnabled: (quietEnabled) => set({ quietEnabled }),
+      applyLayerPreset: (preset) =>
+        set((s) => {
+          if (preset === "air") {
+            return {
+              showNeptun: true,
+              showUaAlerts: true,
+              showTracks: true,
+              uaMissilesOn: true,
+              uaBombsOn: true,
+              uaDronesOn: true,
+              notamOn: true,
+              balticOn: true,
+              localOn: false,
+              netOn: false,
+              gnssOn: false,
+              showCivAdsb: false,
+              showMilAdsb: true,
+            };
+          }
+          if (preset === "local") {
+            return {
+              localOn: true,
+              localCats: { power: true, water: true, gas: true, exercise: true, meteo: true, hydro: true },
+              netOn: true,
+              gnssOn: true,
+              balticOn: true,
+              notamOn: false,
+              zonesOn: false,
+              showCivAdsb: false,
+              showMilAdsb: false,
+              uaMissilesOn: s.uaMissilesOn,
+            };
+          }
+          return {
+            notamOn: true,
+            zonesOn: true,
+            gnssOn: true,
+            balticOn: true,
+            showCivAdsb: true,
+            showMilAdsb: true,
+            showTracks: true,
+            localOn: false,
+          };
+        }),
       localOn: true,
       watchGminy: [],
       localCats: { power: true, water: true, gas: true, exercise: true, meteo: true, hydro: true },
@@ -423,6 +520,7 @@ export const useStore = create<Store>()(
         notifyObserwacja: s.notifyObserwacja,
         notifyOdwolanie: s.notifyOdwolanie,
         quiet: s.quiet,
+        quietEnabled: s.quietEnabled,
         sourceOn: s.sourceOn,
         onboardingDone: s.onboardingDone,
         notifyGranted: s.notifyGranted,
@@ -452,6 +550,9 @@ export const useStore = create<Store>()(
         zonesOn: s.zonesOn,
         netOn: s.netOn,
         gnssOn: s.gnssOn,
+        balticOn: s.balticOn,
+        camerasOn: s.camerasOn,
+        borderOn: s.borderOn,
         localOn: s.localOn,
         localCats: s.localCats,
         watchGminy: s.watchGminy,

@@ -7,6 +7,16 @@ const api = {
 
 export default defineConfig({
   plugins: [react()],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes("node_modules/maplibre-gl")) return "maplibre";
+          return undefined;
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     host: true,

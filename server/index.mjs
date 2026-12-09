@@ -2,13 +2,14 @@ import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocketServer } from "ws";
 import { buildState, emptyHistory, stampHistory, VOIV } from "./fusion.mjs";
 import { ingestLive, emptyInput, INGEST_EVERY_MS, neptunRaw } from "./ingest.mjs";
-import { notifyFromState, pushPublicKey, upsertPushSub, removePushSub } from "./push.mjs";
-import { addReport, horizonFromFusion, loadFixtures, statusFromFusion, withdrawReport } from "./horizon.mjs";
+import { notifyFromState, pushPublicKey, upsertPushSub, removePushSub, sendTestPush } from "./push.mjs";
+import { activeReports, addReport, horizonFromFusion, hydrateReportsFromDb, loadFixtures, statusFromFusion, withdrawReport } from "./horizon.mjs";
 import { mapaUaSnapshot, startMapaUa } from "./mapaua.mjs";
 import { mergedSnapshot, recentEvents, startUaTracker, trackerHealth } from "./uatracker/index.mjs";
 import { netOutagesSnapshot, startNetOutages } from "./netoutage.mjs";
@@ -19,12 +20,26 @@ import { notamSnapshot, startNotams } from "./notam.mjs";
 import { airspaceSnapshot, startAirspace } from "./airspace.mjs";
 import { aupSnapshot, mergeAirspace, startAup } from "./aup.mjs";
 import { startOperators } from "./operators.mjs";
-import { startImgw } from "./imgw.mjs";
-import { rateLimit, safeEqual, securityHeaders } from "./security.mjs";
+import { correlateStormAt, hydroGaugeStats, startImgw } from "./imgw.mjs";
+import { pseSnapshot, startPse } from "./pse.mjs";
+import { balticSnapshot, startBaltic } from "./baltic.mjs";
+import { environmentSnapshot, startEnvironment } from "./environment.mjs";
+import { borderSnapshot, correlateAdsbAt, queryShelters, startBorder } from "./border.mjs";
+import {
+  clientIp,
+  isAllowedWsOrigin,
+  isArchiveRequestAllowed,
+  issuePowChallenge,
+  normalizeIpKey,
+  rateLimit,
+  securityHeaders,
+  verifyPowSolution,
+} from "./security.mjs";
 import { search } from "./search.mjs";
 import { starlinkTime } from "./starlinktime.mjs";
 import { starlinkDish } from "./starlinkdish.mjs";
 import { ADMIN_READY, gminaAt, gminaById, gminaInfo, powiatById, powiatInfo } from "./admin.mjs";
+import { backupStateDb, loadSnapshot, openStateDb, runtimeMetrics, saveSnapshot, watchdog } from "./state-db.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, "..");
@@ -33,7 +48,11 @@ const HOST = process.env.HOST || "0.0.0.0";
 const isProd = process.env.NODE_ENV === "production";
 /** Optional shared secret for the archive, on top of the LAN-only rule. */
 const ARCHIVE_TOKEN = String(process.env.ZORYA_ARCHIVE_TOKEN || "").trim();
+const REQUIRE_ARCHIVE_TOKEN = process.env.ZORYA_REQUIRE_ARCHIVE_TOKEN === "1";
+const POW_BITS = Math.max(0, Math.min(22, Number(process.env.ZORYA_POW_BITS ?? 15)));
 const WS_MAX_CLIENTS = Math.max(100, Number(process.env.ZORYA_WS_MAX_CLIENTS) || 5000);
+const WS_MAX_PER_IP = Math.max(4, Number(process.env.ZORYA_WS_MAX_PER_IP) || 16);
+const WS_MAX_BUFFERED = 512 * 1024;
 
 const app = express();
 app.disable("x-powered-by");
@@ -46,31 +65,67 @@ app.use(express.json({ limit: "32kb" }));
 
 const writeLimit = rateLimit({ windowMs: 10 * 60_000, max: 20, name: "zapis" });
 const pushLimit = rateLimit({ windowMs: 10 * 60_000, max: 120, name: "push" });
+const pushTestLimit = rateLimit({ windowMs: 10 * 60_000, max: 5, name: "push-test" });
 // Address look-ups reach GUGiK / OpenStreetMap: a person searches a few times, a scraper many.
 const geocodeLimit = rateLimit({ windowMs: 60_000, max: 20, name: "wyszukiwanie" });
 
 let state = buildState(Date.now(), emptyInput(), null);
 let historyBundle = emptyHistory(12);
+let historyVersion = 0;
 
 /**
- * JSON bodies that many clients poll: serialised once per change, served with an ETag so an unchanged
- * answer costs a 304 instead of re-sending (and re-stringifying) the same megabyte.
+ * JSON bodies that many clients poll: serialised AND Brotli/Gzip-compressed ONCE per change, served with an ETag
+ * so unchanged answers cost a 304 and fresh answers send pre-compressed bytes (~85% smaller, zero per-request CPU).
  */
 const bodies = new Map();
 function cachedJson(key, value) {
   const hit = bodies.get(key);
   if (hit && hit.value === value) return hit;
   const body = JSON.stringify(value);
-  const entry = { value, body, etag: `"${crypto.createHash("sha1").update(body).digest("base64url")}"` };
+  const raw = Buffer.from(body, "utf8");
+  const compress = raw.byteLength >= 1024;
+  const br = compress
+    ? zlib.brotliCompressSync(raw, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 } })
+    : null;
+  const gz = compress ? zlib.gzipSync(raw, { level: 6 }) : null;
+  const etag = `"${crypto.createHash("sha1").update(raw).digest("base64url")}"`;
+  const entry = { value, body, raw, br, gz, etag };
   bodies.set(key, entry);
   return entry;
 }
 function sendCached(req, res, key, value, cacheControl = "no-cache") {
-  const { body, etag } = cachedJson(key, value);
+  const { raw, br, gz, etag } = cachedJson(key, value);
   res.setHeader("ETag", etag);
   res.setHeader("Cache-Control", cacheControl);
+  res.setHeader("Vary", "Accept-Encoding");
   if (req.headers["if-none-match"] === etag) return res.status(304).end();
-  res.type("application/json").send(body);
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  const ae = String(req.headers["accept-encoding"] || "");
+  if (br && /\bbr\b/.test(ae)) {
+    res.setHeader("Content-Encoding", "br");
+    res.setHeader("Content-Length", String(br.byteLength));
+    return res.end(br);
+  }
+  if (gz && /\bgzip\b/.test(ae)) {
+    res.setHeader("Content-Encoding", "gzip");
+    res.setHeader("Content-Length", String(gz.byteLength));
+    return res.end(gz);
+  }
+  res.setHeader("Content-Length", String(raw.byteLength));
+  return res.end(raw);
+}
+
+// Operational SQLite store (push subs, 24 h reports, 12 h rolling history). Never fatal on failure.
+try {
+  openStateDb();
+  hydrateReportsFromDb();
+  const savedHistory = loadSnapshot("history_bundle", 12 * 3600_000);
+  if (savedHistory && typeof savedHistory.n === "number" && savedHistory.voivodeships) {
+    historyBundle = savedHistory;
+  }
+  setInterval(() => backupStateDb(), 24 * 3600_000).unref();
+} catch (err) {
+  console.error("Zorya state-db disabled", err.message || err);
 }
 
 // Drone archive (180 days, SQLite in ZORYA_DATA_DIR). A broken archive must never take the site down.
@@ -85,18 +140,9 @@ try {
 
 localStore.load();
 
-/** Archive endpoints are LAN-only: anything via the Cloudflare tunnel / zorya.website is refused. */
+/** Archive & metrics endpoints are LAN-only + DNS-rebinding-safe: anything via Cloudflare or public Host is refused. */
 function archiveAllowed(req) {
-  const h = req.headers;
-  if (h["cf-connecting-ip"] || h["cf-ray"] || h["cdn-loop"] || h["x-forwarded-for"] || h["x-forwarded-host"]) return false;
-  const host = String(h.host || "").toLowerCase().replace(/:\d+$/, "");
-  if (!host || host.endsWith("zorya.website") || host.endsWith("halaba.online")) return false;
-  const ip = String(req.socket.remoteAddress || "").replace(/^::ffff:/, "");
-  if (!/^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|f[cd][0-9a-f]{2}:|fe80:)/i.test(ip)) return false;
-  if (!ARCHIVE_TOKEN) return true;
-  const auth = String(h.authorization || "");
-  const given = auth.startsWith("Bearer ") ? auth.slice(7) : String(req.query.token || "");
-  return safeEqual(given, ARCHIVE_TOKEN);
+  return isArchiveRequestAllowed(req, { token: ARCHIVE_TOKEN, requireToken: REQUIRE_ARCHIVE_TOKEN, isProd });
 }
 
 function archiveGuard(req, res) {
@@ -116,6 +162,14 @@ function archiveGuard(req, res) {
 app.get("/api/archive/stats", (req, res) => {
   if (!archiveGuard(req, res)) return;
   res.json(archiveStats());
+});
+
+/** LAN-only operational observability: event-loop latency, memory, WS clients, SQLite stats & source watchdog. */
+app.get("/api/metrics", (req, res) => {
+  res.removeHeader("Access-Control-Allow-Origin");
+  res.setHeader("Cache-Control", "no-store");
+  if (!archiveAllowed(req)) return res.status(403).json({ error: "metrics are LAN-only" });
+  res.json(runtimeMetrics({ wsClients: wss.clients.size, archive: archiveOn ? archiveStats() : null }));
 });
 
 app.get(["/api/archive", "/api/archive.csv"], (req, res) => {
@@ -177,15 +231,55 @@ app.get("/api/ua-tracker/health", (_req, res) => {
 });
 
 /** Internet outages (IODA, optional Cloudflare Radar) for PL and neighbours (see server/netoutage.mjs). */
-app.get("/api/net-outages", (_req, res) => {
-  res.setHeader("Cache-Control", "public, max-age=120");
-  res.json(netOutagesSnapshot());
+app.get("/api/net-outages", (req, res) => {
+  sendCached(req, res, "net-outages", netOutagesSnapshot(), "public, max-age=120");
 });
 
-/** GNSS interference hexes: gpsjam.org daily + live ADS-B NIC/NACp aggregation (see server/gnss.mjs). */
-app.get("/api/gnss", (_req, res) => {
-  res.setHeader("Cache-Control", "public, max-age=60");
-  res.json(gnssSnapshot());
+/** GNSS interference hexes: gpsjam.org daily + live ADS-B NIC/NACp aggregation + spoofing flags (see server/gnss.mjs). */
+app.get("/api/gnss", (req, res) => {
+  sendCached(req, res, "gnss", gnssSnapshot(), "public, max-age=30");
+});
+
+/** National power system status (PSE KSE: demand, generation, wind/PV, cross-border exchange). */
+app.get("/api/pse", (req, res) => {
+  sendCached(req, res, "pse", pseSnapshot(), "public, max-age=120");
+});
+
+/** Baltic Sea navigational warnings & closed maritime zones (Urzędy Morskie / BHMW). */
+app.get("/api/baltic", (req, res) => {
+  sendCached(req, res, "baltic", balticSnapshot(), "public, max-age=120");
+});
+
+/** Calm environmental & CBRN verification: PAA radiation stations, NASA FIRMS thermal hotspots & IMGW river gauge summary. */
+app.get("/api/environment", (req, res) => {
+  const env = environmentSnapshot();
+  sendCached(req, res, "environment", { ...env, hydro_gauges: hydroGaugeStats() }, "public, max-age=120");
+});
+
+/** Border-belt situational awareness: OPSEC-gated civilian webcams, crossings, buffer zone, METAR & road disruptions. */
+let borderBody = null;
+let borderKey = null;
+function currentBorderBody() {
+  const localSnap = localStore.snapshot();
+  const next = borderSnapshot(state, localSnap);
+  const key = `${state.generated_at}|${localSnap.generated_at}|${next.metar?.fetched_at || ""}|${next.cameras_blackout}|${next.roads.length}`;
+  if (!borderBody || borderKey !== key) {
+    borderKey = key;
+    borderBody = next;
+  }
+  return borderBody;
+}
+app.get("/api/border", (req, res) => {
+  sendCached(req, res, "border", currentBorderBody(), "public, max-age=30");
+});
+
+/** Nearest public PSP shelters / MDS points when loaded in `$ZORYA_DATA_DIR/shelters.json`. */
+app.get("/api/shelters", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=300");
+  const lat = Number(req.query.lat);
+  const lon = Number(req.query.lon);
+  const radius = Number(req.query.radius);
+  res.json(queryShelters(lat, lon, Number.isFinite(radius) ? radius : 5));
 });
 
 /** Water / power / gas outages and exercises per voivodeship (RSO + optional feeds). Informational. */
@@ -269,10 +363,18 @@ app.get("/api/state", (req, res) => {
   sendCached(req, res, "state", state);
 });
 
+const historySlices = new Map();
 app.get("/api/history/bundle", (req, res) => {
   const asked = Math.round(Number(req.query.hours));
   const hours = Number.isFinite(asked) ? Math.min(historyBundle.hours, Math.max(1, asked)) : historyBundle.hours;
-  res.json(sliceHistory(historyBundle, hours));
+  const cacheKey = `${historyVersion}:${hours}`;
+  let sliced = historySlices.get(cacheKey);
+  if (!sliced) {
+    if (historySlices.size > 24) historySlices.clear();
+    sliced = sliceHistory(historyBundle, hours);
+    historySlices.set(cacheKey, sliced);
+  }
+  sendCached(req, res, `history:${hours}`, sliced, "public, max-age=30");
 });
 
 /** The last `hours` of the rolling bundle, with t0 and sample indices re-based. */
@@ -315,6 +417,14 @@ app.post("/api/push/unsubscribe", pushLimit, (req, res) => {
   res.json({ ok: true });
 });
 
+app.post("/api/push/test", pushTestLimit, async (req, res) => {
+  try {
+    res.json(await sendTestPush(req.body || {}));
+  } catch (err) {
+    res.status(400).json({ ok: false, error: String(err.message || "błąd wysyłki testowej").slice(0, 120) });
+  }
+});
+
 app.get("/api/status", (req, res) => {
   if (req.query.fixture) {
     const fx = loadFixtures();
@@ -354,15 +464,44 @@ app.get("/api/areas", (_req, res) => {
   res.json({ areas: loadFixtures().areas, voivodeships: VOIV });
 });
 
+app.get("/api/reports", (_req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=15");
+  res.json({ items: activeReports() });
+});
+
+app.get("/api/reports/challenge", writeLimit, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json(issuePowChallenge({ bits: POW_BITS }));
+});
+
 app.post("/api/reports", writeLimit, (req, res) => {
   try {
+    if (POW_BITS > 0) {
+      const pow = req.body?.pow;
+      if (!verifyPowSolution({ challenge: pow?.challenge, nonce: pow?.nonce, minBits: POW_BITS })) {
+        return res.status(400).json({ error: "wymagane potwierdzenie anty-spamowe (PoW)" });
+      }
+    }
     const out = addReport(req.body || {});
     try {
       archiveReport(out.id, out.report);
     } catch (err) {
       console.error("Zorya archive report", err.message || err);
     }
-    res.json({ id: out.id, withdraw_until: out.withdraw_until });
+    const storm =
+      out.report.kind === "huk" || out.report.kind === "brak_pradu"
+        ? correlateStormAt(out.report.location.lat, out.report.location.lon, localStore)
+        : null;
+    const adsb =
+      out.report.kind === "huk" || out.report.kind === "dron_samolot"
+        ? correlateAdsbAt(out.report.location.lat, out.report.location.lon, state)
+        : null;
+    res.json({
+      id: out.id,
+      withdraw_until: out.withdraw_until,
+      ...(storm ? { storm_context: storm } : {}),
+      ...(adsb ? { adsb_context: adsb } : {}),
+    });
   } catch (err) {
     res.status(400).json({ error: err.message || "report" });
   }
@@ -459,27 +598,94 @@ const wss = new WebSocketServer({ server, path: "/api/ws", maxPayload: 1024, per
 
 function broadcast(data) {
   for (const c of wss.clients) {
-    // A client that cannot keep up (several MB queued) is dropped rather than buffered without bound.
-    if (c.readyState === 1 && c.bufferedAmount < 8 * 1024 * 1024) c.send(data);
+    if (c.readyState !== 1) continue;
+    // A stalled socket (TCP ZeroWindow) is terminated promptly so thousands of half-dead peers cannot pin GBs of RAM.
+    if (c.bufferedAmount > WS_MAX_BUFFERED) {
+      c.terminate();
+      continue;
+    }
+    c.send(data);
   }
 }
 
+/** Side-feed revision tags pushed over WS so connected browsers fetch side snapshots only when they actually change. */
+let lastRevFrame = "";
+function buildRevFrame() {
+  const ua = mergedSnapshot();
+  const loc = localStore.snapshot();
+  const air = `${notamSnapshot().fetched_at || ""}|${aupSnapshot().fetched_at || ""}|${airspaceSnapshot().fetched_at || ""}`;
+  const gnss = gnssSnapshot();
+  const net = netOutagesSnapshot();
+  const pse = pseSnapshot();
+  const bal = balticSnapshot();
+  const env = environmentSnapshot();
+  const brd = currentBorderBody();
+  const revs = {
+    ua: `${ua.generated_at || ""}:${ua.objects?.length ?? 0}`,
+    local: `${loc.generated_at || ""}:${loc.items?.length ?? 0}`,
+    airspace: air,
+    gnss: `${gnss.daily?.fetched_at || ""}:${gnss.live?.updated_at || ""}:${gnss.features?.features?.length ?? 0}`,
+    net: `${net.fetched_at || ""}:${net.items?.length ?? 0}`,
+    pse: `${pse.fetched_at || ""}:${pse.status}`,
+    baltic: `${bal.fetched_at || ""}:${bal.items?.length ?? 0}`,
+    env: `${env.generated_at || ""}:${env.radiation?.anomaly_count ?? 0}:${env.fires?.items?.length ?? 0}`,
+    border: `${brd.metar?.fetched_at || ""}:${brd.cameras_blackout}:${brd.roads.length}`,
+  };
+  return JSON.stringify({ type: "rev", revs });
+}
+function checkAndBroadcastRevs() {
+  try {
+    const next = buildRevFrame();
+    if (next !== lastRevFrame) {
+      lastRevFrame = next;
+      broadcast(lastRevFrame);
+    }
+  } catch {
+    /* ignore transient snapshot error */
+  }
+}
 /** The WS frame reuses the cached /api/state body: one JSON.stringify of the state per cycle. */
 const frameFor = (st) => `{"type":"state","state":${cachedJson("state", st).body}}`;
 let stateFrame = frameFor(state);
+lastRevFrame = buildRevFrame();
+const wsPerIp = new Map();
 
-wss.on("connection", (socket) => {
+wss.on("connection", (socket, req) => {
+  if (!isAllowedWsOrigin(req?.headers?.origin, req?.headers?.host, { isProd })) {
+    socket.close(1008, "forbidden origin");
+    return;
+  }
   if (wss.clients.size > WS_MAX_CLIENTS) {
     socket.close(1013, "busy");
     return;
   }
+  const ipKey = normalizeIpKey(clientIp(req));
+  const cur = wsPerIp.get(ipKey) || 0;
+  if (cur >= WS_MAX_PER_IP) {
+    socket.close(1008, "too many connections");
+    return;
+  }
+  wsPerIp.set(ipKey, cur + 1);
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
+    const left = (wsPerIp.get(ipKey) || 1) - 1;
+    if (left <= 0) wsPerIp.delete(ipKey);
+    else wsPerIp.set(ipKey, left);
+  };
   socket.isAlive = true;
   socket.on("pong", () => {
     socket.isAlive = true;
   });
   socket.on("message", () => undefined);
-  socket.on("error", () => socket.terminate());
+  socket.on("close", release);
+  socket.on("error", () => {
+    release();
+    socket.terminate();
+  });
   socket.send(stateFrame);
+  if (lastRevFrame) socket.send(lastRevFrame);
 });
 
 // Heartbeat: half-open sockets (phone slept, NAT dropped) are terminated instead of piling up.
@@ -500,13 +706,42 @@ async function cycle() {
   if (cycling) return;
   cycling = true;
   try {
+    const t0 = Date.now();
     const live = await ingestLive();
     const now = Date.now();
     state = buildState(now, live.input, live.sources);
     stampHistory(historyBundle, state);
+    historyVersion++;
+    historySlices.clear();
+    try {
+      saveSnapshot("history_bundle", historyBundle, now);
+    } catch {
+      /* best effort */
+    }
+    for (const src of state.sources || []) {
+      watchdog.record(src.id, {
+        name: src.name || src.id,
+        ok: !!src.ok && src.diode !== "dead",
+        records: src.count ?? (src.ok ? 1 : 0),
+        error: src.message || null,
+        latencyMs: now - t0,
+        expectNonEmpty: src.id === "adsb",
+        now,
+      });
+    }
     if (live.local) localStore.merge(live.local, now);
     localStore.setStatus("rso", { name: "RSO (komunikaty.tvp.pl)", ...live.localStatus, records: live.local?.length ?? 0 });
     localStore.save();
+    for (const ls of localStore.snapshot(now).sources || []) {
+      watchdog.record(`local:${ls.id}`, {
+        name: ls.name || ls.id,
+        ok: ls.ok !== false,
+        records: ls.records ?? 0,
+        error: ls.error || null,
+        expectNonEmpty: ls.id === "pge" || ls.id === "tauron",
+        now,
+      });
+    }
     if (archiveOn) {
       try {
         archiveState(state);
@@ -516,6 +751,7 @@ async function cycle() {
     }
     stateFrame = frameFor(state);
     broadcast(stateFrame);
+    checkAndBroadcastRevs();
     void notifyFromState(state).catch((err) => console.error("Zorya push", err.message || err));
   } catch (err) {
     console.error("Zorya ingest", err.message || err);
@@ -528,6 +764,7 @@ server.listen(PORT, HOST, () => {
   console.log(`Zorya fusion live http://${HOST}:${PORT}`);
   void cycle();
   setInterval(() => void cycle(), INGEST_EVERY_MS);
+  setInterval(checkAndBroadcastRevs, 15_000).unref();
   startMapaUa();
   void startUaTracker({ dataDir: process.env.ZORYA_DATA_DIR || path.join(root, "data"), mapaUa: mapaUaSnapshot, neptun: neptunRaw });
   startNetOutages();
@@ -538,10 +775,19 @@ server.listen(PORT, HOST, () => {
   startLocalFeeds();
   startOperators(localStore);
   startImgw(localStore);
+  startPse();
+  startBaltic();
+  startEnvironment();
+  startBorder();
 });
 
 function shutdown() {
   localStore.save();
+  try {
+    saveSnapshot("history_bundle", historyBundle);
+  } catch {
+    /* ignore */
+  }
   server.close();
   for (const c of wss.clients) c.terminate();
   setTimeout(() => process.exit(0), 500).unref();

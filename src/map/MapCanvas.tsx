@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import maplibregl, { type Map as MLMap, type GeoJSONSource } from "maplibre-gl";
 import { CAMERA, COLORS } from "../config";
-import { circlePoly, destPoint, prefersReducedMotion } from "../lib";
+import { azimuthDeg, circlePoly, destPoint, haversineKm, prefersReducedMotion } from "../lib";
 import { iconForType, registerMapIcons } from "./icons";
 import { uaDead, uaDrawn, uaFreshness, uaIcon, uaType } from "../mapaua";
 import { UA_COLORS } from "./icons";
@@ -29,6 +29,30 @@ function hatch(color: string) {
   g.stroke();
   return g.getImageData(0, 0, 16, 16);
 }
+
+/** 20-minute forward heading uncertainty cone (sector polygon) so users can see at a glance where an object is heading. */
+function courseConePoly(lon: number, lat: number, uncKm: number, courseDeg: number, speedKmh: number | null): number[][][] {
+  const v = speedKmh && speedKmh > 30 ? speedKmh : 185;
+  const reachKm = Math.min(130, Math.max(22, (v * 20) / 60 + Math.min(25, uncKm)));
+  const halfAngle = 18;
+  const steps = 10;
+  const startLeft = destPoint(lon, lat, Math.max(2, uncKm * 0.35), (courseDeg - 90 + 360) % 360);
+  const startRight = destPoint(lon, lat, Math.max(2, uncKm * 0.35), (courseDeg + 90) % 360);
+  const ring: [number, number][] = [startLeft];
+  for (let i = 0; i <= steps; i++) {
+    const a = courseDeg - halfAngle + (2 * halfAngle * i) / steps;
+    ring.push(destPoint(lon, lat, reachKm, (a + 360) % 360));
+  }
+  ring.push(startRight, startLeft);
+  return [ring];
+}
+
+const OFFLINE_FALLBACK_STYLE: maplibregl.StyleSpecification = {
+  version: 8,
+  name: "Zorya Offline Contour",
+  sources: {},
+  layers: [{ id: "background", type: "background", paint: { "background-color": "#0b0f17" } }],
+};
 
 function voivPaint(state: FusionState | null, hist: Record<string, number> | null) {
   const map = new Map<string, VoivodeshipState>();
@@ -76,6 +100,20 @@ export function MapCanvas() {
   const gnss = useStore((s) => s.gnss);
   const netOn = useStore((s) => s.netOn);
   const gnssOn = useStore((s) => s.gnssOn);
+  const baltic = useStore((s) => s.baltic);
+  const balticOn = useStore((s) => s.balticOn);
+  const border = useStore((s) => s.border);
+  const camerasOn = useStore((s) => s.camerasOn);
+  const borderOn = useStore((s) => s.borderOn);
+  const showCivAdsb = useStore((s) => s.showCivAdsb);
+  const showMilAdsb = useStore((s) => s.showMilAdsb);
+  const showTracks = useStore((s) => s.showTracks);
+  const showNeptun = useStore((s) => s.showNeptun);
+  const showUaAlerts = useStore((s) => s.showUaAlerts);
+  const historyMode = useStore((s) => s.historyMode);
+  const history = useStore((s) => s.history);
+  const historyIdx = useStore((s) => s.historyIdx);
+  const watchGminy = useStore((s) => s.watchGminy);
   const zonesOn = useStore((s) => s.zonesOn);
   const selectedNotams = useStore((s) => s.selectedNotams);
   const localAlerts = useStore((s) => s.localAlerts);
@@ -108,7 +146,21 @@ export function MapCanvas() {
       return;
     }
     mapRef.current = map;
-    map.on("error", (e) => console.error("Zorya map", e.error || e));
+    let offlineFallbackUsed = false;
+    const styleWatchdog = window.setTimeout(() => {
+      if (!ready.current && !offlineFallbackUsed) {
+        offlineFallbackUsed = true;
+        map.setStyle(OFFLINE_FALLBACK_STYLE);
+      }
+    }, 4500);
+    map.once("remove", () => window.clearTimeout(styleWatchdog));
+    map.on("error", (e) => {
+      console.error("Zorya map", e.error || e);
+      if (!ready.current && !offlineFallbackUsed && !navigator.onLine) {
+        offlineFallbackUsed = true;
+        map.setStyle(OFFLINE_FALLBACK_STYLE);
+      }
+    });
     // The canvas can be created before the layout settles (fonts, panels): keep it sized to its box,
     // otherwise the map stays black until something else forces a resize.
     if (typeof ResizeObserver !== "undefined") {
@@ -141,6 +193,8 @@ export function MapCanvas() {
       map.addSource("pl", { type: "geojson", data: "/geo/pl-voivodeships.geojson", promoteId: "id" });
       map.addSource("objects", { type: "geojson", data: emptyFc() });
       map.addSource("unc", { type: "geojson", data: emptyFc() });
+      map.addSource("cones", { type: "geojson", data: emptyFc() });
+      map.addSource("baltic", { type: "geojson", data: emptyFc() });
       map.addSource("tracks", { type: "geojson", data: emptyFc() });
       map.addSource("track-hl", { type: "geojson", data: emptyFc() });
       map.addSource("mua", { type: "geojson", data: emptyFc() });
@@ -165,6 +219,8 @@ export function MapCanvas() {
         clusterRadius: 42,
         clusterMaxZoom: 10,
       });
+      map.addSource("border-buffer", { type: "geojson", data: emptyFc() });
+      map.addSource("border-crossings", { type: "geojson", data: emptyFc() });
 
       map.addLayer({
         id: "ua-fill",
@@ -479,13 +535,63 @@ export function MapCanvas() {
           const p = f?.properties;
           if (!p) return;
           const live = p.source === "live";
+          const spoofHtml = p.spoofing
+            ? `<b style="color:#d8b4fe">Podejrzenie aktywnego spoofingu GPS</b> (${esc(p.spoof_count)} samolotów z rozjazdem wys. baro/GNSS lub skokiem pozycji)<br>`
+            : "";
           popup
             .setLngLat(e.lngLat)
-            .setHTML(`<b>Zakłócenia GNSS ${live ? "(na żywo)" : `(${esc(p.date)})`}</b><br>${esc(p.pct)}% samolotów z obniżoną jakością pozycji (${esc(p.bad)} z ${esc(p.total)})<br>Poziom: ${Number(p.level) >= 2 ? "wysoki (&gt;10%)" : "niski (2–10%)"}<br><small>${live ? "Ostatnie 45 min, ADS-B: adsb.lol (ODbL) / adsb.fi" : 'Dane dobowe: <a href="https://gpsjam.org/" target="_blank" rel="noopener">gpsjam.org</a> (ADS-B Exchange)'}. Zakłócanie lub fałszowanie sygnału GPS — nie wiadomo które.</small>`)
+            .setHTML(`<b>Zakłócenia GNSS ${live ? "(na żywo)" : `(${esc(p.date)})`}</b><br>${spoofHtml}${esc(p.pct)}% samolotów z obniżoną jakością pozycji (${esc(p.bad)} z ${esc(p.total)})<br>Poziom: ${Number(p.level) >= 2 ? "wysoki (&gt;10%)" : "niski (2–10%)"}<br><small>${live ? "Ostatnie 45 min, ADS-B: adsb.lol (ODbL) / adsb.fi" : 'Dane dobowe: <a href="https://gpsjam.org/" target="_blank" rel="noopener">gpsjam.org</a> (ADS-B Exchange)'}.</small>`)
             .addTo(map);
         });
       }
-      for (const id of ["net-pts", "gnss-fill", "gnss-live-fill"]) {
+      map.addLayer({
+        id: "gnss-spoof-line",
+        type: "line",
+        source: "gnss",
+        filter: ["==", ["get", "spoofing"], true],
+        layout: { visibility: initial.gnssOn ? "visible" : "none" },
+        paint: { "line-color": "#C084FC", "line-width": 2.4, "line-opacity": 0.95 },
+      });
+      map.addLayer({
+        id: "baltic-fill",
+        type: "fill",
+        source: "baltic",
+        filter: ["==", ["geometry-type"], "Polygon"],
+        layout: { visibility: initial.balticOn ? "visible" : "none" },
+        paint: { "fill-color": ["get", "color"], "fill-opacity": 0.16 },
+      });
+      map.addLayer({
+        id: "baltic-line",
+        type: "line",
+        source: "baltic",
+        filter: ["!=", ["geometry-type"], "Point"],
+        layout: { visibility: initial.balticOn ? "visible" : "none" },
+        paint: { "line-color": ["get", "color"], "line-width": 2, "line-dasharray": [3, 2], "line-opacity": 0.9 },
+      });
+      map.addLayer({
+        id: "baltic-pts",
+        type: "circle",
+        source: "baltic",
+        filter: ["==", ["geometry-type"], "Point"],
+        layout: { visibility: initial.balticOn ? "visible" : "none" },
+        paint: {
+          "circle-radius": 6,
+          "circle-color": ["get", "color"],
+          "circle-stroke-color": "#070B12",
+          "circle-stroke-width": 1.5,
+        },
+      });
+      for (const id of ["baltic-fill", "baltic-pts"]) {
+        map.on("click", id, (e) => {
+          const p = e.features?.[0]?.properties;
+          if (!p) return;
+          popup
+            .setLngLat(e.lngLat)
+            .setHTML(`<b>${esc(p.label_pl)} — Bałtyk</b><br>${esc(p.title)}<br><small>${esc(p.summary)}</small><br><small>Źródło: <a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.source)}</a></small>`)
+            .addTo(map);
+        });
+      }
+      for (const id of ["net-pts", "gnss-fill", "gnss-live-fill", "baltic-fill", "baltic-pts"]) {
         map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
         map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
       }
@@ -568,6 +674,26 @@ export function MapCanvas() {
         paint: { "text-color": ["get", "color"], "text-halo-color": "#070B12", "text-halo-width": 1.5 },
       });
 
+      map.addLayer({
+        id: "cone-fill",
+        type: "fill",
+        source: "cones",
+        paint: {
+          "fill-color": ["case", ["boolean", ["get", "approaching"], false], "#FF5A4E", "#F2C14E"],
+          "fill-opacity": ["case", ["boolean", ["get", "approaching"], false], 0.22, 0.11],
+        },
+      });
+      map.addLayer({
+        id: "cone-line",
+        type: "line",
+        source: "cones",
+        paint: {
+          "line-color": ["case", ["boolean", ["get", "approaching"], false], "#FF5A4E", "#F2C14E"],
+          "line-opacity": ["case", ["boolean", ["get", "approaching"], false], 0.7, 0.35],
+          "line-width": 1.2,
+          "line-dasharray": [3, 2],
+        },
+      });
       map.addLayer({
         id: "unc-line",
         type: "line",
@@ -705,10 +831,37 @@ export function MapCanvas() {
         },
       });
       map.addLayer({
+        id: "border-buffer-fill",
+        type: "fill",
+        source: "border-buffer",
+        layout: { visibility: initial.borderOn ? "visible" : "none" },
+        paint: { "fill-color": "#F0783A", "fill-opacity": 0.14 },
+      });
+      map.addLayer({
+        id: "border-buffer-line",
+        type: "line",
+        source: "border-buffer",
+        layout: { visibility: initial.borderOn ? "visible" : "none" },
+        paint: { "line-color": "#F0783A", "line-width": 1.6, "line-dasharray": [4, 2], "line-opacity": 0.85 },
+      });
+      map.addLayer({
+        id: "border-crossings-pts",
+        type: "circle",
+        source: "border-crossings",
+        layout: { visibility: initial.borderOn ? "visible" : "none" },
+        paint: {
+          "circle-radius": 5.5,
+          "circle-color": ["case", ["==", ["get", "status"], "closed"], "#FF3B30", "#22C55E"],
+          "circle-stroke-color": "#070B12",
+          "circle-stroke-width": 1.5,
+        },
+      });
+      map.addLayer({
         id: "cam-clusters",
         type: "circle",
         source: "cameras",
         filter: ["has", "point_count"],
+        layout: { visibility: initial.camerasOn ? "visible" : "none" },
         paint: {
           "circle-color": "#1C2A3F",
           "circle-stroke-color": "#9AA8B8",
@@ -722,6 +875,7 @@ export function MapCanvas() {
         source: "cameras",
         filter: ["has", "point_count"],
         layout: {
+          visibility: initial.camerasOn ? "visible" : "none",
           "text-field": ["get", "point_count_abbreviated"],
           "text-font": ["Noto Sans Regular"],
           "text-size": 11,
@@ -736,8 +890,45 @@ export function MapCanvas() {
         type: "symbol",
         source: "cameras",
         filter: ["!", ["has", "point_count"]],
-        layout: { "icon-image": "cam-pin", "icon-size": 0.9, "icon-allow-overlap": true, "icon-ignore-placement": true },
+        layout: {
+          visibility: initial.camerasOn ? "visible" : "none",
+          "icon-image": "cam-pin",
+          "icon-size": 0.9,
+          "icon-allow-overlap": true,
+          "icon-ignore-placement": true,
+        },
       });
+      map.on("click", "cam-icon", (e) => {
+        const p = e.features?.[0]?.properties;
+        if (!p) return;
+        const cam = (useStore.getState().border?.cameras ?? []).find((c) => c.id === p.id);
+        if (!cam) return;
+        const body = cam.blackout
+          ? `<div style="color:#f87171;font-weight:600;margin:4px 0">${esc(cam.note)}</div>`
+          : cam.url
+            ? `<div style="margin:6px 0 2px"><a href="${esc(cam.url)}" target="_blank" rel="noopener noreferrer">Otwórz podgląd u operatora ↗</a></div>`
+            : "";
+        popup
+          .setLngLat([cam.lon, cam.lat])
+          .setHTML(`<b>${esc(cam.name)}</b><br><small>Kierunek: ${esc(cam.azimuth_deg)}° (${esc(cam.view_label)})<br>Operator: ${esc(cam.operator)}</small>${body}`)
+          .addTo(map);
+      });
+      map.on("click", "border-crossings-pts", (e) => {
+        const p = e.features?.[0]?.properties;
+        if (!p) return;
+        const c = (useStore.getState().border?.crossings ?? []).find((x) => x.id === p.id);
+        if (!c) return;
+        const stLabel = c.status === "closed" ? '<span style="color:#f87171">zamknięte</span>' : '<span style="color:#4ade80">otwarte</span>';
+        const wait = c.wait_h != null ? `<br>Szac. czas oczekiwania: ~${esc(c.wait_h)} h` : "";
+        popup
+          .setLngLat([c.lon, c.lat])
+          .setHTML(`<b>Przejście ${esc(c.name)}</b><br>Granica: ${esc(c.neighbor)} · Droga: ${esc(c.road)}<br>Status: ${stLabel}${wait}<br><small><a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">granica.gov.pl ↗</a></small>`)
+          .addTo(map);
+      });
+      for (const id of ["cam-icon", "cam-clusters", "border-crossings-pts"]) {
+        map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
+        map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
+      }
       // Local alerts: a row of badges under each voivodeship's centre, one per category.
       map.addLayer({
         id: "local-icon",
@@ -1090,32 +1281,90 @@ export function MapCanvas() {
   // Everything is read from the store, not from render props: the "load" handler keeps the
   // first render's closure, so props would be stale there.
   function applyData(map: MLMap) {
-    const st = useStore.getState().state;
-    const histMode = false;
-    const neptunOn = true;
-    const uaOn = true;
-    const civOn = true;
-    const milOn = true;
-    const tracksOn = true;
-    const histPts = null;
+    const store = useStore.getState();
+    const st = store.state;
+    const histMode = store.historyMode && !!store.history;
+    const hist = store.history;
+    const hIdx = hist ? Math.min(Math.max(0, store.historyIdx), Math.max(0, hist.n - 1)) : 0;
+    const neptunOn = store.showNeptun;
+    const uaOn = store.showUaAlerts;
+    const civOn = store.showCivAdsb;
+    const milOn = store.showMilAdsb;
+    const tracksOn = store.showTracks;
+    const histPts: Record<string, number> | null =
+      histMode && hist
+        ? Object.fromEntries(Object.entries(hist.voivodeships).map(([id, arr]) => [id, arr[hIdx] ?? 0]))
+        : null;
     const lookup = voivPaint(st, histPts);
 
     const pl = map.getSource("pl") as GeoJSONSource | undefined;
     if (pl && st) {
       for (const v of st.voivodeships) {
-        map.setFeatureState({ source: "pl", id: v.id }, { paint: lookup(v.id).paint });
+        map.setFeatureState({ source: "pl", id: v.id }, { paint: lookup(v.id).paint, pp: !histMode && !!st.powiaty });
       }
       applyFocus(map);
     }
     if (st) {
       for (const a of st.ua_alerts) {
-        map.setFeatureState({ source: "ua", id: a.oblast }, { alert: uaOn && a.active });
+        map.setFeatureState({ source: "ua", id: a.oblast }, { alert: !histMode && uaOn && a.active });
       }
     }
 
-    // NEPTUN markers over Ukraine are left to the own Ukraine tracker (its icons, trails and popups); NEPTUN
-    // stays the Polish-side layer.
-    const objects = histMode || !neptunOn ? [] : (st?.objects ?? []).filter((o) => !inUkraine(o.lon, o.lat));
+    // Target point for approaching-course highlight (selectedGmina anchor or first watched gmina).
+    let targetAnchor: [number, number] | null = store.selectedGmina?.gmina.anchor ?? null;
+    if (!targetAnchor && store.watchGminy.length && st?.voivodeships?.length) {
+      const wojPrefix = store.watchGminy[0].id.slice(0, 2);
+      const wojMap: Record<string, string> = {
+        "02": "dolnoslaskie", "04": "kujawsko-pomorskie", "06": "lubelskie", "08": "lubuskie",
+        "10": "lodzkie", "12": "malopolskie", "14": "mazowieckie", "16": "opolskie",
+        "18": "podkarpackie", "20": "podlaskie", "22": "pomorskie", "24": "slaskie",
+        "26": "swietokrzyskie", "28": "warminsko-mazurskie", "30": "wielkopolskie", "32": "zachodniopomorskie",
+      };
+      const vHit = st.voivodeships.find((v) => v.id === wojMap[wojPrefix]);
+      if (vHit) targetAnchor = [vHit.lon, vHit.lat];
+    }
+
+    if (histMode && hist) {
+      // Historical replay: reconstruct airborne object markers active near frame hIdx.
+      const replayFeatures: Feature[] = [];
+      const replayTrails: Feature[] = [];
+      for (const ho of hist.objects ?? []) {
+        const upTo = ho.samples.filter((s) => s.t <= hIdx && hIdx - s.t <= 3);
+        if (!upTo.length) continue;
+        const cur = upTo[upTo.length - 1];
+        const historyTrail = ho.samples.filter((s) => s.t <= hIdx && hIdx - s.t <= 30).map((s) => [s.lon, s.lat] as [number, number]);
+        replayFeatures.push({
+          type: "Feature",
+          id: ho.id,
+          properties: {
+            id: ho.id,
+            icon: iconForType(ho.type as Parameters<typeof iconForType>[0]),
+            course: 0,
+            fresh: cur.t === hIdx,
+            label: `${iconLabel(ho.type as Parameters<typeof iconLabel>[0])} (archiwum)`,
+            observation: false,
+          },
+          geometry: { type: "Point", coordinates: [cur.lon, cur.lat] },
+        });
+        if (historyTrail.length >= 2) {
+          replayTrails.push({
+            type: "Feature",
+            properties: { id: ho.id },
+            geometry: { type: "LineString", coordinates: historyTrail },
+          });
+        }
+      }
+      (map.getSource("objects") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: replayFeatures });
+      (map.getSource("tracks") as GeoJSONSource | undefined)?.setData({ type: "FeatureCollection", features: replayTrails });
+      (map.getSource("unc") as GeoJSONSource | undefined)?.setData(emptyFc());
+      (map.getSource("cones") as GeoJSONSource | undefined)?.setData(emptyFc());
+      (map.getSource("adsb") as GeoJSONSource | undefined)?.setData(emptyFc());
+      hasFresh.current = false;
+      return;
+    }
+
+    // NEPTUN markers over Ukraine are left to the own Ukraine tracker; NEPTUN stays the Polish-side layer.
+    const objects = !neptunOn ? [] : (st?.objects ?? []).filter((o) => !inUkraine(o.lon, o.lat));
     const objFc: FeatureCollection = {
       type: "FeatureCollection",
       features: objects.map((o) => {
@@ -1148,6 +1397,29 @@ export function MapCanvas() {
       })),
     };
     (map.getSource("unc") as GeoJSONSource | undefined)?.setData(uncFc);
+
+    const conesFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: tracksOn
+        ? objects
+            .filter((o) => o.course != null && o.lifecycle !== "fading")
+            .map((o) => {
+              let approaching = false;
+              if (targetAnchor && o.course != null) {
+                const dist = haversineKm(o.lat, o.lon, targetAnchor[1], targetAnchor[0]);
+                const brg = azimuthDeg(o.lat, o.lon, targetAnchor[1], targetAnchor[0]);
+                const diff = Math.abs((((o.course - brg + 540) % 360) - 180));
+                approaching = dist <= 320 && diff <= 28;
+              }
+              return {
+                type: "Feature" as const,
+                properties: { id: o.id, approaching },
+                geometry: { type: "Polygon" as const, coordinates: courseConePoly(o.lon, o.lat, o.unc_km, o.course!, o.speed) },
+              };
+            })
+        : [],
+    };
+    (map.getSource("cones") as GeoJSONSource | undefined)?.setData(conesFc);
 
     const trFc: FeatureCollection = {
       type: "FeatureCollection",
@@ -1199,15 +1471,14 @@ export function MapCanvas() {
       })),
     };
     (map.getSource("zones") as GeoJSONSource | undefined)?.setData(zFc);
-
-    (map.getSource("cameras") as GeoJSONSource | undefined)?.setData(emptyFc());
   }
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready.current) return;
     applyData(map);
-  }, [state]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, historyMode, history, historyIdx, showCivAdsb, showMilAdsb, showTracks, showNeptun, showUaAlerts, selectedGmina, watchGminy]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1304,7 +1575,34 @@ export function MapCanvas() {
     if (!map || !ready.current) return;
     const vis = (on: boolean) => (on ? "visible" : "none");
     for (const l of ["net-ring", "net-pts", "net-label"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(netOn));
-    for (const l of ["gnss-fill", "gnss-live", "gnss-live-fill"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(gnssOn));
+    for (const l of ["gnss-fill", "gnss-live", "gnss-live-fill", "gnss-spoof-line"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(gnssOn));
+    for (const l of ["baltic-fill", "baltic-line", "baltic-pts"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(balticOn));
+    const balticColors: Record<string, string> = {
+      firing: "#FF5A4E",
+      closure: "#F0783A",
+      exercise: "#B48CF0",
+      hazard: "#F2C14E",
+      notice: "#38BDF8",
+    };
+    const balticFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: (baltic?.items ?? [])
+        .filter((b) => b.geometry)
+        .map((b) => ({
+          type: "Feature" as const,
+          properties: {
+            id: b.id,
+            title: b.title,
+            summary: b.summary,
+            label_pl: b.label_pl,
+            source: b.source,
+            url: b.url,
+            color: balticColors[b.category] ?? "#38BDF8",
+          },
+          geometry: b.geometry!,
+        })),
+    };
+    (map.getSource("baltic") as GeoJSONSource | undefined)?.setData(balticFc);
     const net: FeatureCollection = {
       type: "FeatureCollection",
       features: (netOutages?.items ?? []).map((it) => ({
@@ -1316,7 +1614,41 @@ export function MapCanvas() {
     };
     (map.getSource("net") as GeoJSONSource | undefined)?.setData(net);
     (map.getSource("gnss") as GeoJSONSource | undefined)?.setData(gnss?.features ?? { type: "FeatureCollection", features: [] });
-  }, [netOutages, gnss, netOn, gnssOn, mapReadyTick]);
+  }, [netOutages, gnss, netOn, gnssOn, baltic, balticOn, mapReadyTick]);
+
+  // Border-belt civilian webcams (OPSEC blackout-aware), crossings & MSWiA buffer zone.
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready.current) return;
+    const vis = (on: boolean) => (on ? "visible" : "none");
+    for (const l of ["cam-clusters", "cam-count", "cam-icon"]) {
+      if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(camerasOn));
+    }
+    for (const l of ["border-buffer-fill", "border-buffer-line", "border-crossings-pts"]) {
+      if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(borderOn));
+    }
+    const camFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: (border?.cameras ?? []).map((c) => ({
+        type: "Feature" as const,
+        properties: { id: c.id, name: c.name, blackout: c.blackout },
+        geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] },
+      })),
+    };
+    const crossFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: (border?.crossings ?? []).map((c) => ({
+        type: "Feature" as const,
+        properties: { id: c.id, name: c.name, status: c.status },
+        geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] },
+      })),
+    };
+    (map.getSource("cameras") as GeoJSONSource | undefined)?.setData(camFc);
+    (map.getSource("border-crossings") as GeoJSONSource | undefined)?.setData(crossFc);
+    (map.getSource("border-buffer") as GeoJSONSource | undefined)?.setData(
+      border?.buffer_zones ?? { type: "FeatureCollection", features: [] }
+    );
+  }, [border, camerasOn, borderOn, mapReadyTick]);
 
   // NOTAM areas + permanent areas.
   useEffect(() => {

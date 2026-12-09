@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { latLngToCell } from "h3-js";
-import { LiveAgg, classify, level, parseDaily } from "./gnss.mjs";
+import { LiveAgg, classify, detectSpoofing, level, parseDaily } from "./gnss.mjs";
 
 test("classify uses NACp/NIC and skips non-ADS-B, ground and unknown", () => {
   assert.equal(classify({ lat: 52, lon: 19, type: "adsb_icao", nic: 8, nac_p: 9 }), false);
@@ -44,4 +44,34 @@ test("LiveAgg counts each aircraft once per cell, sticky bad, window pruning", (
   assert.equal(f[0].properties.bad, 1);
   assert.equal(f[0].properties.good, 2);
   assert.equal(a.features(t + 120_000).length, 0);
+});
+
+test("detectSpoofing & LiveAgg flag active GPS spoofing via baro/geom divergence and supersonic teleportation", () => {
+  // Normal airliner at FL360 with small baro/geom offset → not spoofed
+  assert.equal(detectSpoofing({ type: "adsb_icao", lat: 54.5, lon: 19.5, nic: 8, nac_p: 9, alt_baro: 36000, alt_geom: 36350 }), false);
+  // Degraded NIC + 4200 ft baro vs GNSS altitude divergence → spoofed!
+  assert.equal(detectSpoofing({ type: "adsb_icao", lat: 54.5, lon: 19.5, nic: 0, nac_p: 2, alt_baro: 34000, alt_geom: 29800 }), true);
+  // 80 km position jump in 20 s (~14,400 km/h) while gs = 450 kt → spoofed!
+  assert.equal(
+    detectSpoofing(
+      { type: "adsb_icao", lat: 55.2, lon: 20.5, nic: 6, nac_p: 7, gs: 450 },
+      { lat: 54.5, lon: 20.5, t: 100_000 },
+      120_000
+    ),
+    true
+  );
+
+  const agg = new LiveAgg(60_000);
+  const t = 500_000;
+  agg.add(
+    [
+      { hex: "sp1", type: "adsb_icao", lat: 54.6, lon: 20.5, nic: 0, nac_p: 1, alt_baro: 35000, alt_geom: 31000 },
+      { hex: "sp2", type: "adsb_icao", lat: 54.62, lon: 20.52, nic: 0, nac_p: 2, alt_baro: 32000, alt_geom: 28000 },
+    ],
+    t
+  );
+  const feats = agg.features(t + 1000);
+  assert.equal(feats.length, 1);
+  assert.equal(feats[0].properties.spoofing, true);
+  assert.equal(feats[0].properties.spoof_count, 2);
 });

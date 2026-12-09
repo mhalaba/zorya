@@ -14,6 +14,10 @@ export function App() {
   const notifyGranted = useStore((s) => s.notifyGranted);
   const areas = useStore((s) => s.areas);
   const watchGminy = useStore((s) => s.watchGminy);
+  const notifyOstrzezenie = useStore((s) => s.notifyOstrzezenie);
+  const notifyOdwolanie = useStore((s) => s.notifyOdwolanie);
+  const quiet = useStore((s) => s.quiet);
+  const quietEnabled = useStore((s) => s.quietEnabled);
 
   useEffect(() => {
     syncHead(path);
@@ -21,7 +25,7 @@ export function App() {
 
   useEffect(() => {
     void syncPushSubscription();
-  }, [notifyGranted, areas, watchGminy]);
+  }, [notifyGranted, areas, watchGminy, notifyOstrzezenie, notifyOdwolanie, quiet, quietEnabled]);
 
   useEffect(() => {
     const onClick = (e: MouseEvent) => {

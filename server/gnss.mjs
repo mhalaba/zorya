@@ -41,6 +41,39 @@ export function classify(ac) {
   return (nacp != null && nacp < 8) || (nic != null && nic < 7);
 }
 
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const r = Math.PI / 180;
+  const a =
+    Math.sin(((lat2 - lat1) * r) / 2) ** 2 +
+    Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(((lon2 - lon1) * r) / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+/**
+ * Active GPS spoofing signature on an ADS-B frame (beyond plain jamming noise):
+ * 1) Barometric vs GNSS geometric altitude divergence > 1800 ft while airborne (> 2000 ft) with degraded NIC/NACp;
+ * 2) Impossible position jump (> 1600 km/h implied speed over 5–300 s) while reported ground speed `gs` is subsonic.
+ */
+export function detectSpoofing(ac, prevPos = null, now = Date.now()) {
+  const bad = classify(ac);
+  if (bad == null) return false;
+  const baro = typeof ac.alt_baro === "number" && Number.isFinite(ac.alt_baro) ? ac.alt_baro : null;
+  const geom = typeof ac.alt_geom === "number" && Number.isFinite(ac.alt_geom) ? ac.alt_geom : null;
+  if (bad && baro != null && geom != null && baro > 2000 && Math.abs(baro - geom) > 1800) {
+    return true;
+  }
+  if (prevPos && Number.isFinite(prevPos.lat) && Number.isFinite(prevPos.lon) && Number.isFinite(prevPos.t)) {
+    const dtS = (now - prevPos.t) / 1000;
+    if (dtS >= 5 && dtS <= 300) {
+      const dist = haversineKm(prevPos.lat, prevPos.lon, ac.lat, ac.lon);
+      const impliedKmh = (dist / dtS) * 3600;
+      const reportedKmh = Number.isFinite(ac.gs) ? ac.gs * 1.852 : 900;
+      if (dist >= 15 && impliedKmh > 1600 && reportedKmh < 1200) return true;
+    }
+  }
+  return false;
+}
+
 /** gpsjam-style degradation level from bad share. 0 none, 1 low (2–10 %), 2 high (>10 %). */
 export function level(bad, good) {
   const n = bad + good;
@@ -81,49 +114,73 @@ export function parseDaily(csv, date) {
   return out;
 }
 
-/** Rolling live window: Map aircraftHex -> {cell, bad, t}; aggregated per cell on read. */
+/** Rolling live window: Map aircraftHex|cell -> {cell, bad, spoof, t}; aggregated per cell on read. */
 export class LiveAgg {
   constructor(windowMs = WINDOW_MS) {
     this.windowMs = windowMs;
     this.seen = new Map();
+    this.lastAircraft = new Map(); // hex -> { lat, lon, t }
   }
   add(list, now) {
     let used = 0;
     for (const ac of list || []) {
       const bad = classify(ac);
       if (bad == null || !inBox(ac.lat, ac.lon) || !ac.hex) continue;
+      const prevAc = this.lastAircraft.get(ac.hex);
+      const spoof = detectSpoofing(ac, prevAc, now);
+      this.lastAircraft.set(ac.hex, { lat: ac.lat, lon: ac.lon, t: now });
       const cell = latLngToCell(ac.lat, ac.lon, RES);
-      // An aircraft counts once per cell per window; a bad sample sticks for the window (like gpsjam's daily max).
+      // An aircraft counts once per cell per window; a bad/spoof sample sticks for the window.
       const key = `${ac.hex}|${cell}`;
       const p2 = this.seen.get(key);
-      this.seen.set(key, { cell, bad: bad || (p2?.bad ?? false), t: now });
+      this.seen.set(key, {
+        cell,
+        bad: bad || spoof || (p2?.bad ?? false),
+        spoof: spoof || (p2?.spoof ?? false),
+        t: now,
+      });
       used++;
     }
     return used;
   }
   prune(now) {
     for (const [k, v] of this.seen) if (now - v.t > this.windowMs) this.seen.delete(k);
+    for (const [k, v] of this.lastAircraft) if (now - v.t > this.windowMs) this.lastAircraft.delete(k);
   }
   cells(now) {
     this.prune(now);
     const by = new Map();
     for (const v of this.seen.values()) {
-      const c = by.get(v.cell) || { bad: 0, good: 0 };
+      const c = by.get(v.cell) || { bad: 0, good: 0, spoof: 0 };
       v.bad ? c.bad++ : c.good++;
+      if (v.spoof) c.spoof++;
       by.set(v.cell, c);
     }
     return by;
   }
   features(now) {
     const out = [];
-    for (const [h3, c] of this.cells(now)) if (level(c.bad, c.good) > 0) out.push(cellFeature(h3, c.bad, c.good, "live"));
+    for (const [h3, c] of this.cells(now)) {
+      if (level(c.bad, c.good) > 0 || c.spoof >= 2) {
+        out.push(
+          cellFeature(h3, c.bad, c.good, "live", {
+            spoofing: c.spoof >= 2,
+            spoof_count: c.spoof,
+          })
+        );
+      }
+    }
     return out;
   }
   stats(now) {
     const cells = this.cells(now);
     let ac = 0;
-    for (const c of cells.values()) ac += c.bad + c.good;
-    return { cells: cells.size, samples: ac };
+    let spoofCells = 0;
+    for (const c of cells.values()) {
+      ac += c.bad + c.good;
+      if (c.spoof >= 2) spoofCells++;
+    }
+    return { cells: cells.size, samples: ac, spoof_cells: spoofCells };
   }
 }
 

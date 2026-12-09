@@ -32,11 +32,14 @@ npm start
 
 API (nowe + zachowane):
 
-- `GET /api/status`, `GET /api/horizon`, `GET /api/events/:id`, `GET /api/sources/:id`, `POST /api/reports`
-- `GET /api/state`, `GET /api/history/bundle?hours=12`, `WS /api/ws` (stara fuzja)
-- Push: `GET /api/push/key`, `POST /api/push/subscribe`
-- `GET /api/local-alerts` — alerty lokalne (woda, prąd, gaz, ćwiczenia), `GET /api/airspace` — NOTAM + strefy stałe
-- `GET /api/ua-threats` — warstwa MAPA.UA
+- `GET /api/status`, `GET /api/horizon`, `GET /api/events/:id`, `GET /api/sources/:id`, `GET /api/reports`, `GET /api/reports/challenge`, `POST /api/reports`
+- `GET /api/state`, `GET /api/history/bundle?hours=12`, `WS /api/ws` (stan fuzji + ramki rewizji warstw `rev`)
+- Push: `GET /api/push/key`, `POST /api/push/subscribe` (wsparcie ciszy nocnej `Europe/Warsaw` i powiadomień `ODWOŁANIE`), `POST /api/push/test`
+- `GET /api/local-alerts` — alerty lokalne (Tauron, PGE, Energa-Operator, Enea Operator, RSO, IMGW ostrzeżenia i wodowskazy na żywo), `GET /api/airspace` — AUP/UUP + DRA + NOTAM (Autorouter / FAA) + strefy stałe
+- `GET /api/ua-threats` — własny silnik OSINT UA + warstwa uzupełniająca MAPA.UA
+- `GET /api/gnss` — zakłócenia i podejrzenie spoofingu GPS na siatce H3 (`gpsjam.org` + `adsb.lol`/`adsb.fi`), `GET /api/net-outages` — awarie sieci (IODA / Cloudflare Radar)
+- `GET /api/pse` — bilans mocy Krajowego Systemu Elektroenergetycznego (PSE), `GET /api/baltic` — ostrzeżenia morskie dla Bałtyku (BHMW / Urzędy Morskie), `GET /api/environment` — sytuacja radiacyjna (PAA PMS) i anomalie termiczne (NASA FIRMS)
+- `GET /api/metrics` — metryki operacyjne i strażnik degradacji źródeł (tylko LAN, chronione przed DNS Rebinding)
 
 Testy serwera: `npm test` (parsery RSO/NOTAM, walidacja, limity; bez sieci).
 
@@ -130,6 +133,10 @@ Kanały z kategorią mają skrócony opis (300 znaków) i tylko wpisy zaczynają
 
 - TAURON Dystrybucja — `www.tauron-dystrybucja.pl/waapi/outages/items?fromDate=…&toDate=…`, co 15 min; cały obszar Taurona (śląskie z Zabrzem i Gliwicami, małopolskie, opolskie, dolnośląskie, część podkarpackiego); województwo z współrzędnych wpisu. `ZORYA_TAURON_ENABLED=0` wyłącza, `ZORYA_TAURON_URL` — lustro.
 - PGE Dystrybucja — `power-outage.gkpge.pl/api/power-outage` (lista za pgedystrybucja.pl/wylaczenia), co 30 min; ~3,5 MB i bywa wolne (timeout 150 s), wycofane (`revoked`) pomijane, województwo z TERYT adresów lub współrzędnych. `ZORYA_PGE_ENABLED=0` wyłącza, `ZORYA_PGE_URL` — lustro.
+- Energa-Operator — oficjalne kanały RSS `rss.energa-operator.pl/rss/wylaczenia_{biezace,planowane}?id=2,3,4,5,6,8` (oddziały Gdańsk, Kalisz, Koszalin, Olsztyn, Płock, Toruń), co 20 min; dopasowanie gmin do kodów TERYT PRG. `ZORYA_ENERGA_ENABLED=0` wyłącza.
+- Enea Operator — `wylaczenia.operator.enea.pl` (aktywne rejony wyłączeń w zachodniej i północno-zachodniej Polsce), co 30 min. `ZORYA_ENEA_ENABLED=0` wyłącza.
+- Stoen Operator (Warszawa) — opcjonalny strumień `ZORYA_STOEN_URL` + bieżące komunikaty RSO dla m.st. Warszawy.
+- PSE (KSE) — bilans zapotrzebowania, generacji i OZE z oficjalnego API `api.raporty.pse.pl/api/his-wlk-cal`, co 15 min (`GET /api/pse`). `ZORYA_PSE_ENABLED=0` wyłącza.
 
 Do `/api/local-alerts` trafiają tylko wyłączenia trwające lub zaczynające się w horyzoncie (`ZORYA_OPERATOR_HORIZON_H`), z opisem przyciętym do 300 znaków.
 

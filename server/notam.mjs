@@ -11,6 +11,9 @@ import { envFlag, fetchText } from "./util.mjs";
 
 export const NOTAM_ENABLED = envFlag("ZORYA_NOTAM_ENABLED");
 const URL_SEARCH = process.env.ZORYA_NOTAM_URL || "https://notams.aim.faa.gov/notamSearch/search";
+const AUTOROUTER_BASE = (process.env.AUTOROUTER_BASE || "https://api.autorouter.aero/v1.0").replace(/\/$/, "");
+const AUTOROUTER_ID = String(process.env.AUTOROUTER_CLIENT_ID || "").trim();
+const AUTOROUTER_SECRET = String(process.env.AUTOROUTER_CLIENT_SECRET || "").trim();
 export const NOTAM_LOCATIONS = String(process.env.ZORYA_NOTAM_LOCATIONS || "EPWW")
   .split(",")
   .map((s) => s.trim().toUpperCase())
@@ -402,7 +405,114 @@ function form(location, offset) {
   }).toString();
 }
 
+let arToken = null;
+let arTokenExp = 0;
+
+async function getAutorouterToken(now = Date.now()) {
+  if (arToken && now < arTokenExp - 60_000) return arToken;
+  const body = new URLSearchParams({
+    client_id: AUTOROUTER_ID,
+    client_secret: AUTOROUTER_SECRET,
+    grant_type: "client_credentials",
+  }).toString();
+  const text = await fetchText(`${AUTOROUTER_BASE}/oauth2/token`, {
+    method: "POST",
+    timeout: 15_000,
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body,
+  });
+  const d = JSON.parse(text);
+  if (!d?.access_token) throw new Error("Autorouter: brak access_token");
+  arToken = String(d.access_token);
+  arTokenExp = now + Math.max(300, Number(d.expires_in) || 3600) * 1000;
+  return arToken;
+}
+
+/** Reconstruct ICAO message from structured Autorouter EAD NOTAM fields when raw `icao` string is omitted. */
+export function autorouterRowToFaaShape(r) {
+  if (!r) return null;
+  if (typeof r.icaoMessage === "string" || typeof r.traditionalMessage === "string") return r;
+  if (typeof r.icao === "string" && r.icao.trim()) return { icaoMessage: r.icao };
+  const series = String(r.series || "A").toUpperCase();
+  const num = String(r.number ?? "").padStart(4, "0");
+  const yr = String(r.year ?? "").padStart(2, "0").slice(-2);
+  const id = r.id && /^[A-Z]\d{4}\/\d{2}$/.test(String(r.id)) ? String(r.id) : `${series}${num}/${yr}`;
+  const type = ["N", "R", "C"].includes(String(r.type || "").toUpperCase()) ? String(r.type).toUpperCase() : "N";
+  const qcode = r.qcode || (r.code23 && r.code45 ? `Q${r.code23}${r.code45}`.toUpperCase() : "QXXXX");
+  const fir = String(r.fir || r.itema?.[0] || r.location || "EPWW").toUpperCase();
+  const low = String(r.lower ?? 0).padStart(3, "0");
+  const high = String(r.upper ?? 999).padStart(3, "0");
+  let coord = "";
+  if (Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lon))) {
+    // Autorouter stores lat/lon either in degrees or 1/90000 deg semicircles; detect scale cleanly.
+    let lat = Number(r.lat);
+    let lon = Number(r.lon);
+    if (Math.abs(lat) > 90) lat = (lat * 90) / (1 << 30);
+    if (Math.abs(lon) > 180) lon = (lon * 180) / (1 << 31);
+    const ns = lat >= 0 ? "N" : "S";
+    const ew = lon >= 0 ? "E" : "W";
+    const ala = Math.abs(lat);
+    const alo = Math.abs(lon);
+    const lad = Math.floor(ala);
+    const lam = Math.round((ala - lad) * 60);
+    const lod = Math.floor(alo);
+    const lom = Math.round((alo - lod) * 60);
+    const rad = String(Math.min(999, Math.max(1, Math.round(Number(r.radius) || 5)))).padStart(3, "0");
+    coord = `${String(lad).padStart(2, "0")}${String(lam).padStart(2, "0")}${ns}${String(lod).padStart(3, "0")}${String(lom).padStart(2, "0")}${ew}${rad}`;
+  }
+  const fmtEpoch = (sec) => {
+    const n = Number(sec);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const ms = n > 1e11 ? n : n * 1000;
+    const d = new Date(ms);
+    const p = (v) => String(v).padStart(2, "0");
+    return `${String(d.getUTCFullYear()).slice(-2)}${p(d.getUTCMonth() + 1)}${p(d.getUTCDate())}${p(d.getUTCHours())}${p(d.getUTCMinutes())}`;
+  };
+  const b = fmtEpoch(r.startvalidity ?? r.from) || String(r.itemb || "2601010000");
+  const c = r.permanent || String(r.itemc || "").toUpperCase() === "PERM" ? "PERM" : fmtEpoch(r.endvalidity ?? r.to) || String(r.itemc || "PERM");
+  const a = Array.isArray(r.itema) ? r.itema[0] : r.itema || fir;
+  const lines = [
+    `${id} NOTAM${type}`,
+    `Q) ${fir}/${qcode}/IV/BO/W/${low}/${high}/${coord}`,
+    `A) ${a} B) ${b} C) ${c}`,
+  ];
+  if (r.itemd) lines.push(`D) ${r.itemd}`);
+  lines.push(`E) ${r.iteme || r.text || ""}`);
+  if (r.itemf) lines.push(`F) ${r.itemf}`);
+  if (r.itemg) lines.push(`G) ${r.itemg}`);
+  return { icaoMessage: lines.join("\n") };
+}
+
+async function fetchAutorouterLocation(location) {
+  const token = await getAutorouterToken();
+  const rows = [];
+  let total = Infinity;
+  let truncated = false;
+  const pageSize = 100;
+  for (let page = 0; page < MAX_PAGES && rows.length < total; page++) {
+    const u = new URL(`${AUTOROUTER_BASE}/notam`);
+    u.searchParams.set("itemas", JSON.stringify([location]));
+    u.searchParams.set("offset", String(page * pageSize));
+    u.searchParams.set("limit", String(pageSize));
+    const text = await fetchText(u.toString(), {
+      timeout: 20_000,
+      headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+    });
+    const d = JSON.parse(text);
+    const list = Array.isArray(d?.rows) ? d.rows : Array.isArray(d) ? d : null;
+    if (!list) throw new Error("Autorouter: brak rows w odpowiedzi");
+    total = Number(d?.total) || list.length;
+    rows.push(...list.map(autorouterRowToFaaShape).filter(Boolean));
+    if (list.length < pageSize) break;
+    truncated = page === MAX_PAGES - 1 && rows.length < total;
+  }
+  return { rows, truncated, source: "EUROCONTROL EAD (Autorouter)" };
+}
+
 async function fetchLocation(location) {
+  if (AUTOROUTER_ID && AUTOROUTER_SECRET) {
+    return fetchAutorouterLocation(location);
+  }
   const rows = [];
   let total = Infinity;
   let truncated = false;
@@ -424,7 +534,7 @@ async function fetchLocation(location) {
     if (!list.length) break;
     truncated = page === MAX_PAGES - 1 && rows.length < total;
   }
-  return { rows, truncated };
+  return { rows, truncated, source: "FAA NOTAM Search" };
 }
 
 /** Items from FAA rows: parsed, filtered to relevant subjects, de-duplicated by number, ended ones dropped. */
@@ -448,14 +558,16 @@ async function poll() {
   try {
     const rows = [];
     let truncated = false;
+    let sourceName = snap.source;
     for (const loc of NOTAM_LOCATIONS) {
       const r = await fetchLocation(loc);
       rows.push(...r.rows);
       truncated ||= r.truncated;
+      if (r.source) sourceName = r.source;
     }
     const stats = {};
     const items = itemsFromRows(rows, now, stats);
-    snap = { ...snap, ok: true, error: null, fetched_at: new Date(now).toISOString(), total: rows.length, skipped: stats.skipped, truncated, items };
+    snap = { ...snap, source: sourceName, ok: true, error: null, fetched_at: new Date(now).toISOString(), total: rows.length, skipped: stats.skipped, truncated, items };
     cached = null;
     fails = 0;
   } catch (err) {

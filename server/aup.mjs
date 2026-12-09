@@ -10,6 +10,7 @@ import { envFlag, fetchText } from "./util.mjs";
 
 export const AUP_ENABLED = envFlag("ZORYA_AUP_ENABLED");
 const BASE = (process.env.ZORYA_AUP_BASE || "https://airspace.pansa.pl").replace(/\/$/, "");
+const DRA_URL = String(process.env.ZORYA_DRA_URL || "").trim();
 const EVERY_MS = 20 * 60_000;
 const MAX_BACKOFF_MS = 3 * 3600_000;
 export const AUP_LINK = "https://airspace.pansa.pl/aup/current";
@@ -26,8 +27,14 @@ const TYPES = {
   NPZ: ["temporary", "strefa NPZ"],
   EA: ["exercise", "obszar ćwiczeń (EA)"],
   ATZ: ["airspace", "strefa ruchu lotniska (ATZ)"],
+  DRA: ["uas", "strefa geograficzna dla dronów (DRA)"],
+  "DRA-P": ["prohibited", "strefa zakazana dla dronów (DRA-P)"],
+  "DRA-R": ["uas", "strefa ograniczona dla dronów (DRA-R)"],
+  "DRA-I": ["uas", "strefa informacyjna dla dronów (DRA-I)"],
+  "DRA-U": ["uas", "strefa U-space dla dronów (DRA-U)"],
+  UAS: ["uas", "strefa BSP (UAS)"],
 };
-const MAP_CATS = new Set(["reserved", "danger", "restricted", "prohibited", "temporary", "exercise"]);
+const MAP_CATS = new Set(["reserved", "danger", "restricted", "prohibited", "temporary", "exercise", "uas"]);
 
 /** "GND" / "A061" (×100 ft AMSL) / "F145" (FL) → label. */
 export function altLabel(v) {
@@ -166,10 +173,19 @@ async function poll() {
     const current = await getPlan("map-configuration/uup");
     // The next day's AUP is published in the afternoon; before that the list is empty or missing.
     const next = await getPlan("map-configuration/nextAup").catch(() => []);
-    const items = itemsFromPlans([
+    const plans = [
       { features: current, plan: "UUP" },
       { features: next, plan: "AUP na jutro" },
-    ]);
+    ];
+    if (DRA_URL) {
+      const draRaw = await fetchText(DRA_URL, { timeout: 25_000, headers: { Accept: "application/json" } }).catch(() => null);
+      if (draRaw) {
+        const parsed = JSON.parse(draRaw);
+        const features = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.features) ? parsed.features : [];
+        plans.push({ features, plan: "DRA (BSP)" });
+      }
+    }
+    const items = itemsFromPlans(plans);
     snap = { ...snap, ok: true, fetched_at: new Date().toISOString(), error: null, items };
     cached = null;
     fails = 0;

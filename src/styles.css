@@ -1313,3 +1313,343 @@ footer.site-foot .support a { color: inherit; text-decoration: underline; text-u
   .starlink-map .sm-time { font-size: 14px; display: inline; }
   .starlink-map .sm-none { font-size: 11px; }
 }
+
+/* ---- Mode switcher (Mapa | Moja gmina | Zgłoś), Presets, Replay 12h & Civic View ---- */
+.z-hud-tabs {
+  display: inline-flex;
+  gap: 2px;
+  margin-left: 6px;
+  padding: 2px;
+  background: color-mix(in srgb, var(--z-bg) 85%, transparent);
+  border: 1px solid var(--z-line);
+}
+.z-hud-tabs button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--z-text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.z-hud-tabs button:hover { color: var(--z-text); }
+.z-hud-tabs button.on {
+  background: var(--z-surface-2, #1b2434);
+  color: var(--z-text);
+  font-weight: 600;
+}
+
+.z-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  margin: 4px 0 8px;
+}
+.z-presets button {
+  appearance: none;
+  border: 1px solid var(--z-line-strong);
+  background: color-mix(in srgb, var(--z-bg) 70%, transparent);
+  color: var(--z-text);
+  font: inherit;
+  font-size: 11px;
+  padding: 5px 4px;
+  cursor: pointer;
+  text-align: center;
+}
+.z-presets button:hover {
+  border-color: var(--z-text-2);
+  background: var(--z-surface-2, #1b2434);
+}
+
+.z-map-warn {
+  position: absolute;
+  z-index: 7;
+  left: 50%;
+  transform: translateX(-50%);
+  top: max(54px, calc(env(safe-area-inset-top) + 46px));
+  max-width: min(620px, calc(100% - 28px));
+  padding: 6px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(24, 18, 6, 0.92);
+  border: 1px solid #d97706;
+  text-align: center;
+  pointer-events: none;
+}
+
+.live-map.is-replay {
+  box-shadow: inset 0 0 0 3px #e0a100;
+}
+.z-replay {
+  position: absolute;
+  z-index: 8;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 34px);
+  width: min(680px, calc(100% - 24px));
+  padding: 10px 12px;
+  background: rgba(12, 16, 24, 0.94);
+  border: 1.5px solid #e0a100;
+  color: var(--z-text);
+  font-variant-numeric: tabular-nums;
+}
+.z-replay-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.z-replay-badge {
+  background: #e0a100;
+  color: #090d14;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+}
+.z-replay-time { font-size: 13px; font-weight: 600; }
+.z-replay-exit, .z-replay-btn {
+  appearance: none;
+  border: 1px solid var(--z-line-strong);
+  background: #182232;
+  color: var(--z-text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.z-replay-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.z-replay-slider { flex: 1; accent-color: #e0a100; cursor: pointer; }
+
+/* Civic / Moja gmina / Zgłoś non-WebGL view */
+.civic-view {
+  min-height: 100dvh;
+  background: var(--z-bg);
+  color: var(--z-text);
+  overflow-y: auto;
+}
+.civic-view .map-hud {
+  position: sticky;
+  top: 0;
+  left: 0;
+  z-index: 20;
+  width: 100%;
+  justify-content: flex-start;
+  border-bottom: 1px solid var(--z-line);
+  background: color-mix(in srgb, var(--z-bg) 94%, transparent);
+  padding: 10px 16px;
+}
+.z-civic-wrap {
+  padding: 20px 16px 64px;
+}
+.z-civic-inner {
+  max-width: 860px;
+  margin: 0 auto;
+  display: grid;
+  gap: 16px;
+}
+.z-banner.warn {
+  padding: 10px 14px;
+  border: 1px solid #d97706;
+  background: rgba(217, 119, 6, 0.12);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.z-card {
+  border: 1px solid var(--z-line-strong);
+  background: var(--z-surface, #111826);
+  padding: 16px;
+  display: grid;
+  gap: 12px;
+}
+.z-card h1, .z-card h2 {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+}
+.z-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.z-head-actions { display: flex; gap: 8px; align-items: center; }
+.z-muted { color: var(--z-text-2); font-size: 13px; line-height: 1.45; margin: 0; }
+.z-label { font-size: 12px; font-weight: 600; color: var(--z-text-2); letter-spacing: 0.02em; }
+.z-btn, .z-btn-ghost {
+  appearance: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 12px;
+  cursor: pointer;
+  border: 1px solid var(--z-line-strong);
+  background: var(--z-surface-2, #1a2333);
+  color: var(--z-text);
+}
+.z-btn.primary {
+  background: #e0a100;
+  border-color: #e0a100;
+  color: #090d14;
+}
+.z-btn-ghost { background: transparent; }
+.z-btn:disabled { opacity: 0.55; cursor: default; }
+
+.z-search-box { position: relative; }
+.z-search-box input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--z-text);
+  background: var(--z-bg);
+  border: 1px solid var(--z-line-strong);
+}
+.z-hits {
+  border: 1px solid var(--z-line-strong);
+  border-top: 0;
+  background: var(--z-bg);
+  display: grid;
+}
+.z-hit {
+  appearance: none;
+  border: 0;
+  border-top: 1px solid var(--z-line);
+  background: transparent;
+  color: var(--z-text);
+  text-align: left;
+  padding: 8px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.z-hit:hover { background: var(--z-surface-2, #1a2333); }
+.z-hit span { color: var(--z-text-2); margin-left: 6px; }
+.z-empty-hint { margin: 0; font-size: 14px; line-height: 1.5; color: var(--z-text-2); }
+
+.z-gmina-cards { display: grid; gap: 12px; }
+.z-verdict {
+  border: 1px solid var(--z-line-strong);
+  border-left-width: 4px;
+  padding: 12px 14px;
+  background: var(--z-bg);
+  display: grid;
+  gap: 8px;
+}
+.z-verdict.lv-info { border-left-color: #3b82f6; }
+.z-verdict.lv-watch { border-left-color: #e0a100; }
+.z-verdict.lv-priority { border-left-color: #ef4444; background: rgba(239, 68, 68, 0.06); }
+.z-verdict-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.z-verdict-title { margin: 4px 0 0; font-size: 17px; }
+.z-verdict-btns { display: flex; gap: 6px; }
+.z-pill {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 2px 7px;
+}
+.z-pill.lv-info { background: rgba(59, 130, 246, 0.2); color: #93c5fd; }
+.z-pill.lv-watch { background: #e0a100; color: #090d14; }
+.z-pill.lv-priority { background: #ef4444; color: #fff; }
+.z-verdict-sentence, .z-verdict-obj { margin: 0; font-size: 14px; line-height: 1.5; }
+.z-towards { color: #f87171; }
+.z-steps {
+  padding: 10px 12px;
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.08);
+  font-size: 13px;
+}
+.z-steps ol { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+.z-gmina-local ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; display: grid; gap: 4px; }
+
+.z-resilience-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.z-res-tile {
+  border: 1px solid var(--z-line);
+  background: var(--z-bg);
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+.z-res-main { font-size: 14px; font-weight: 600; }
+
+.z-toggles { display: grid; gap: 8px; }
+.z-toggle-row { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; cursor: pointer; }
+.z-toggle-row input { margin-top: 3px; }
+.z-quiet-times { display: flex; gap: 12px; padding-left: 24px; font-size: 13px; }
+.z-quiet-times input {
+  font: inherit;
+  color: var(--z-text);
+  background: var(--z-bg);
+  border: 1px solid var(--z-line-strong);
+  padding: 3px 6px;
+}
+.z-push-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.z-push-msg { margin: 0; font-size: 13px; color: #fde68a; }
+
+.z-voiv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 8px;
+}
+.z-voiv-cell {
+  border: 1px solid var(--z-line);
+  border-left-width: 3px;
+  background: var(--z-bg);
+  padding: 8px 10px;
+}
+.z-voiv-cell.lv-info { border-left-color: #3b82f6; }
+.z-voiv-cell.lv-watch { border-left-color: #e0a100; }
+.z-voiv-cell.lv-priority { border-left-color: #ef4444; }
+.z-voiv-row { display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 2px; }
+
+.z-form { display: grid; gap: 12px; }
+.z-kind-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 6px; }
+.z-kind-btn {
+  appearance: none;
+  border: 1px solid var(--z-line-strong);
+  background: var(--z-bg);
+  color: var(--z-text);
+  font: inherit;
+  font-size: 13px;
+  padding: 8px 10px;
+  cursor: pointer;
+  text-align: left;
+}
+.z-kind-btn.on { border-color: #e0a100; background: rgba(224, 161, 0, 0.16); font-weight: 600; }
+.z-loc-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--z-line); background: var(--z-bg); }
+.z-loc-val { font-size: 13px; margin-top: 2px; }
+.z-field { display: grid; gap: 4px; }
+.z-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 14px;
+  color: var(--z-text);
+  background: var(--z-bg);
+  border: 1px solid var(--z-line-strong);
+  padding: 8px 10px;
+}
+.z-feedback { padding: 10px 12px; border: 1px solid #22c55e; background: rgba(34, 197, 94, 0.1); font-size: 13px; }
+.z-feedback p { margin: 0; }
+.z-feedback .z-storm-note { margin-top: 6px; color: #7dd3fc; }
+.z-recent-reports { border-top: 1px solid var(--z-line); padding-top: 10px; display: grid; gap: 8px; }
+.z-recent-reports h3 { margin: 0; font-size: 14px; }
+.z-rep-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; padding: 6px 8px; background: var(--z-bg); border: 1px solid var(--z-line); }

@@ -7,7 +7,7 @@ import type { AreaRef, AreaStatus, EventItem, HorizonPayload, Level, Signal, Sou
 import { SOURCE_KIND } from "./model";
 import { fixtureParam } from "./nav";
 import { useStore } from "./store";
-import type { FusionState, HistoryBundle } from "./types";
+import type { AdsbContext, FeedRevs, FusionState, HistoryBundle, StormContext } from "./types";
 
 const eventsAll = (eventsFile as { events: EventItem[] }).events;
 const signalsAll = (signalsFile as { signals: Signal[] }).signals;
@@ -207,29 +207,68 @@ export async function fetchSourceItems(id: string): Promise<{ source: Source; it
   }
 }
 
+function leadingZeros(bytes: Uint8Array): number {
+  let bits = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (b === 0) {
+      bits += 8;
+      continue;
+    }
+    bits += Math.clz32(b) - 24;
+    break;
+  }
+  return bits;
+}
+
+async function solveBrowserPow(challenge: string, bits: number): Promise<string> {
+  if (!bits || bits <= 0 || !globalThis.crypto?.subtle) return "0";
+  const enc = new TextEncoder();
+  for (let i = 0; ; i++) {
+    const nonce = i.toString(36);
+    const digest = await globalThis.crypto.subtle.digest("SHA-256", enc.encode(`${challenge}:${nonce}`));
+    if (leadingZeros(new Uint8Array(digest)) >= bits) return nonce;
+    if (i > 0 && i % 4096 === 0) await new Promise((r) => setTimeout(r, 0));
+  }
+}
+
 export async function postReport(body: {
   kind: string;
   observed_at: string;
   location: { lat: number; lon: number; rounded_m: 500 };
   note: string;
   area_id?: string;
-}): Promise<{ id: string; withdraw_until: string }> {
+}): Promise<{ id: string; withdraw_until: string; storm_context?: StormContext; adsb_context?: AdsbContext; queued?: boolean }> {
+  const base = root(useStore.getState().backendUrl || "");
   try {
-    const r = await fetch("/api/reports", {
+    let pow: { challenge: string; nonce: string } | undefined;
+    try {
+      const chRes = await fetch(`${base}/api/reports/challenge`);
+      if (chRes.ok) {
+        const ch = (await chRes.json()) as { challenge: string; bits: number };
+        if (ch?.challenge && ch.bits > 0) {
+          const nonce = await solveBrowserPow(ch.challenge, ch.bits);
+          pow = { challenge: ch.challenge, nonce };
+        }
+      }
+    } catch {
+      /* offline or pow disabled */
+    }
+    const r = await fetch(`${base}/api/reports`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      body: JSON.stringify(pow ? { ...body, pow } : body),
     });
     if (!r.ok) throw new Error("report");
     return r.json();
   } catch {
     const id = `r-${Date.now().toString(36)}`;
     const withdraw = new Date(Date.now() + 10 * 60_000).toISOString();
-    const queued = { id, withdraw_until: withdraw };
+    const queued = { id, withdraw_until: withdraw, queued: true };
     try {
       const pending = JSON.parse(localStorage.getItem("zorya-report-queue") || "[]") as unknown[];
       pending.push({ ...body, id });
-      localStorage.setItem("zorya-report-queue", JSON.stringify(pending));
+      localStorage.setItem("zorya-report-queue", JSON.stringify(pending.slice(-30)));
     } catch {
       /* ignore */
     }
@@ -304,8 +343,13 @@ export function isValidBackendUrl(backendUrl: string) {
   }
 }
 
-/** Same-origin (or configured backend) WebSocket for live fusion frames. */
-export function openStateSocket(backendUrl: string, onState: (s: FusionState) => void, onClose: () => void) {
+/** Same-origin (or configured backend) WebSocket for live fusion frames and side-feed revision tags. */
+export function openStateSocket(
+  backendUrl: string,
+  onState: (s: FusionState) => void,
+  onClose: () => void,
+  onRevs?: (revs: FeedRevs) => void
+) {
   const base = root(backendUrl);
   let url: string;
   if (base) {
@@ -328,6 +372,7 @@ export function openStateSocket(backendUrl: string, onState: (s: FusionState) =>
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === "state" && msg.state) onState(msg.state);
+      else if (msg.type === "rev" && msg.revs && onRevs) onRevs(msg.revs as FeedRevs);
     } catch {
       /* ignore */
     }

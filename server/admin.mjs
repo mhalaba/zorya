@@ -241,14 +241,31 @@ export function unitsForPoints(points) {
 /**
  * Units overlapped by an area (NOTAM / AUP polygon): a gmina counts when a vertex of the area lies inside it or
  * its own interior point lies inside the area — so both small zones and large ones covering whole gminy are found.
+ * Candidate gminy are queried from the 0.1° spatial grid instead of scanning all 2479 gminy linearly.
  */
 export function unitsForGeometry(geometry, extraPoints = []) {
   const polys = polygonsOf(geometry);
   if (!polys.length) return unitsForPoints(extraPoints);
   const box = bboxOf(polys);
   const hit = new Set(unitsForPoints([...polys.flatMap((rings) => rings[0]), ...extraPoints]).gminy);
+  const minX = Math.max(Math.floor(13.5 / CELL), Math.floor(box[0] / CELL));
+  const maxX = Math.min(Math.floor(24.5 / CELL), Math.floor(box[2] / CELL));
+  const minY = Math.max(Math.floor(48.8 / CELL), Math.floor(box[1] / CELL));
+  const maxY = Math.min(Math.floor(55.0 / CELL), Math.floor(box[3] / CELL));
+  if (minX > maxX || minY > maxY) {
+    const gminy = [...hit].sort();
+    return { gminy, powiaty: [...new Set(gminy.map((id) => id.slice(0, 4)))].sort() };
+  }
+  const candidates = new Set();
+  for (let x = minX; x <= maxX; x++) {
+    for (let y = minY; y <= maxY; y++) {
+      const cell = GRID.get(`${x}:${y}`);
+      if (cell) for (const idx of cell) candidates.add(idx);
+    }
+  }
   const zoneEdges = polys.flatMap((rings) => rings.flatMap((r) => r.slice(1).map((p, i) => [r[i], p])));
-  for (const g of DATA.gminy) {
+  for (const idx of candidates) {
+    const g = DATA.gminy[idx];
     if (hit.has(g.id) || !g.anchor || !boxesOverlap(g.bbox, box)) continue;
     // Inside the zone (anchor), or a zone edge crossing the gmina border (partial overlap).
     if (inPolygons(g.anchor[0], g.anchor[1], polys) || crosses(zoneEdges, g.polygons)) hit.add(g.id);
@@ -332,6 +349,21 @@ export function unitsFromTeryt(codes) {
 
 /** Adjective stem of a powiat name: "zamojski" → "zamojsk", "Kraków" → "krakow". */
 const powStem = (name) => fold(name).replace(/(?:i|y)$/, "");
+
+// Pre-folded indexes built once at start-up so text extraction is O(1) lookup instead of O(2479) NFD folds per token.
+const GMINY_BY_FOLD = new Map();
+for (const g of DATA.gminy) {
+  const k = fold(g.name);
+  if (!GMINY_BY_FOLD.has(k)) GMINY_BY_FOLD.set(k, []);
+  GMINY_BY_FOLD.get(k).push(g);
+}
+const POWIAT_STEMS = DATA.powiaty
+  .filter((x) => !x.city)
+  .map((x) => {
+    const raw = powStem(x.name);
+    return { powiat: x, compact: raw.replace(/ /g, ""), len: raw.length };
+  });
+
 const CAP = "[A-ZŁŚŻŹĆŃÓĘĄ][\\p{L}-]+";
 const NAME = `(${CAP}(?:\\s+(?:${CAP}|nad|pod|w|k\\.)){0,3})`;
 const RX_POWIAT = /[Pp]owi(?:at|atu|atem|ecie|aty|atów|atach)\s+((?:[\p{L}-]+[\s,]+(?:i\s+)?){0,1}[\p{L}-]+)/gu;
@@ -352,17 +384,18 @@ export function unitsFromText(text, voivodeships = []) {
   for (const m of t.matchAll(RX_POWIAT)) {
     // Hyphenated names ("kędzierzyńsko-kozielski") stay one word: compare without spaces on both sides.
     for (const word of m[1].split(/[\s,]+/).filter((w) => w !== "i").map((w) => fold(w).replace(/ /g, "")).filter((w) => w.length >= 4)) {
-      let hits = DATA.powiaty.filter((x) => !x.city && inScope(x.woj) && word.startsWith(powStem(x.name).replace(/ /g, "")));
+      let hits = POWIAT_STEMS.filter((x) => inScope(x.powiat.woj) && word.startsWith(x.compact));
       // "strzelecko-drezdenecki" also starts with "strzelecki"'s stem: the longest stem is the named one.
-      const longest = Math.max(0, ...hits.map((x) => powStem(x.name).length));
-      hits = hits.filter((x) => powStem(x.name).length === longest);
-      if (hits.length === 1 || (hits.length && voivodeships.length)) hits.forEach((x) => p.add(x.id));
+      const longestLen = Math.max(0, ...hits.map((x) => x.len));
+      hits = hits.filter((x) => x.len === longestLen);
+      if (hits.length === 1 || (hits.length && voivodeships.length)) hits.forEach((x) => p.add(x.powiat.id));
     }
   }
   /** prefer: "town" (miasto / miejscowość), "rural" (gmina wiejska), "urban" (gmina miejska) or null. */
   const byName = (name, prefer) => {
-    const f = fold(name);
-    const hits = DATA.gminy.filter((x) => fold(x.name) === f && inScope(x.woj));
+    const bucket = GMINY_BY_FOLD.get(fold(name));
+    if (!bucket) return false;
+    const hits = voivodeships.length ? bucket.filter((x) => inScope(x.woj)) : bucket;
     // One place only: all hits in one powiat (a town and the rural gmina around it often share the name,
     // "Hrubieszów" miejska + wiejska). Hits in several powiaty are ambiguous: skipped.
     if (!hits.length || new Set(hits.map((x) => x.pow)).size !== 1) return false;

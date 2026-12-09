@@ -6,6 +6,7 @@ import { useStore } from "./store";
 export function useLiveFusion() {
   const backendUrl = useStore((s) => s.backendUrl);
   const setLiveState = useStore((s) => s.setLiveState);
+  const setFeedRevs = useStore((s) => s.setFeedRevs);
   const setConnecting = useStore((s) => s.setConnecting);
   const setOffline = useStore((s) => s.setOffline);
 
@@ -44,12 +45,19 @@ export function useLiveFusion() {
       const old = ws;
       ws = null;
       old?.close();
-      const sock = openStateSocket(backendUrl, (s) => {
-        retry = 0;
-        apply(s);
-      }, () => {
-        if (sock === ws) reconnectLater();
-      });
+      const sock = openStateSocket(
+        backendUrl,
+        (s) => {
+          retry = 0;
+          apply(s);
+        },
+        () => {
+          if (sock === ws) reconnectLater();
+        },
+        (revs) => {
+          setFeedRevs(revs);
+        }
+      );
       ws = sock;
       if (!sock) setOffline(true);
     };
@@ -82,5 +90,5 @@ export function useLiveFusion() {
       document.removeEventListener("visibilitychange", wake);
       ws?.close();
     };
-  }, [backendUrl, setConnecting, setLiveState, setOffline]);
+  }, [backendUrl, setConnecting, setFeedRevs, setLiveState, setOffline]);
 }

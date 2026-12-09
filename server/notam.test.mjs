@@ -1,7 +1,7 @@
 // Run: node --test server/notam.test.mjs   (synthetic ICAO messages in the FAA list format; no network)
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyQcode, geometryFromText, itemsFromRows, notamState, parseIcaoNotam, toNotamItem } from "./notam.mjs";
+import { autorouterRowToFaaShape, classifyQcode, geometryFromText, itemsFromRows, notamState, parseIcaoNotam, toNotamItem } from "./notam.mjs";
 
 const POLY = [
   "A2015/26 NOTAMN",
@@ -96,4 +96,26 @@ test("Q-code classes and de-duplication of ended NOTAMs", () => {
   assert.equal(items.length, 1); // duplicate merged, ended dropped, obstacle filtered out
   assert.equal(stats.skipped, 1);
   assert.equal(classifyQcode("QGWXX").category, "gnss");
+
+  // Structured Autorouter EAD NOTAM converts cleanly into Zorya's NOTAM item:
+  const ar = autorouterRowToFaaShape({
+    id: "B0412/26",
+    type: "N",
+    fir: "EPWW",
+    code23: "GW",
+    code45: "XX",
+    lower: 0,
+    upper: 999,
+    lat: 54.35,
+    lon: 18.65,
+    radius: 40,
+    itema: ["EPWW"],
+    startvalidity: Math.floor(Date.UTC(2026, 9, 10, 0, 0) / 1000),
+    endvalidity: Math.floor(Date.UTC(2026, 9, 20, 0, 0) / 1000),
+    iteme: "GNSS SIGNAL INTERFERENCE REPORTED IN GDANSK AREA.",
+  });
+  const parsedAr = toNotamItem(ar);
+  assert.equal(parsedAr.id, "B0412/26");
+  assert.equal(parsedAr.category, "gnss");
+  assert.equal(parsedAr.map, true);
 });

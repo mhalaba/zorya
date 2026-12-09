@@ -1,5 +1,8 @@
-/* Zorya service worker — shell, fonts, last state; Web Push */
-const CACHE = "zorya-v5";
+/* Zorya service worker — app shell, Polish/UA contour geometry, last live state, bounded tile LRU & Web Push */
+const CACHE = "zorya-v7";
+const TILE_CACHE = "zorya-tiles-v1";
+const MAX_TILES = 160;
+
 const PRECACHE = [
   "/",
   "/app",
@@ -10,56 +13,141 @@ const PRECACHE = [
   "/icons/zorya-mark-mono.svg",
   "/fonts/atkinson-hyperlegible-next-latin-wght-normal.woff2",
   "/fonts/atkinson-hyperlegible-next-latin-ext-wght-normal.woff2",
+  "/geo/pl-voivodeships.geojson",
+  "/geo/pl-admin.topojson",
+  "/geo/ua-oblasts.geojson",
 ];
 
+const CACHED_API_PATHS = new Set([
+  "/api/state",
+  "/api/status",
+  "/api/horizon",
+  "/api/local-alerts",
+  "/api/airspace",
+  "/api/ua-threats",
+  "/api/gnss",
+  "/api/net-outages",
+  "/api/pse",
+  "/api/baltic",
+  "/api/environment",
+  "/api/border",
+  "/api/place",
+]);
+
+/** Minimal self-contained MapLibre Style v8 when tiles.openfreemap.org is completely unreachable and uncached. */
+const OFFLINE_STYLE_JSON = JSON.stringify({
+  version: 8,
+  name: "Zorya Offline Dark",
+  glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+  sources: {},
+  layers: [{ id: "background", type: "background", paint: { "background-color": "#0b0f17" } }],
+});
+
 self.addEventListener("install", (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(PRECACHE)).then(() => self.skipWaiting()));
+  event.waitUntil(
+    caches
+      .open(CACHE)
+      .then((c) => Promise.allSettled(PRECACHE.map((u) => c.add(u))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE && k !== TILE_CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 
+async function putBoundedTile(cache, req, res) {
+  await cache.put(req, res);
+  const keys = await cache.keys();
+  if (keys.length > MAX_TILES) {
+    await Promise.all(keys.slice(0, keys.length - MAX_TILES).map((k) => cache.delete(k)));
+  }
+}
+
+async function handleOpenFreeMap(request, url) {
+  const cache = await caches.open(TILE_CACHE);
+  const cached = await cache.match(request);
+  const isStyle = url.pathname.includes("/styles/");
+  const isFont = url.pathname.includes("/fonts/");
+
+  if ((isFont || !isStyle) && cached) return cached;
+
+  try {
+    const res = await fetch(request);
+    if (res.ok && res.status === 200) {
+      void putBoundedTile(cache, request, res.clone());
+    }
+    return res;
+  } catch {
+    if (cached) return cached;
+    if (isStyle) {
+      return new Response(OFFLINE_STYLE_JSON, {
+        status: 200,
+        headers: { "Content-Type": "application/json; charset=utf-8", "X-Zorya-Offline": "1" },
+      });
+    }
+    // Empty protobuf is a valid 0-feature MVT tile / 0-stack glyph PBF, allowing all local GeoJSON layers to render offline!
+    return new Response(new Uint8Array(0), {
+      status: 200,
+      headers: { "Content-Type": "application/x-protobuf", "X-Zorya-Offline": "1" },
+    });
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return;
-  // Only our own origin: map tiles and glyphs from other hosts would otherwise pile up in the cache forever.
+
+  if (url.hostname === "tiles.openfreemap.org") {
+    event.respondWith(handleOpenFreeMap(event.request, url));
+    return;
+  }
+
   if (url.origin !== self.location.origin) return;
+
   if (url.pathname.startsWith("/api") || url.pathname.startsWith("/ws")) {
-    if (url.pathname === "/api/status" || url.pathname === "/api/horizon") {
+    if (CACHED_API_PATHS.has(url.pathname)) {
       event.respondWith(
         fetch(event.request)
           .then((res) => {
-            if (res.ok) {
+            if (res.ok && res.status === 200) {
               const copy = res.clone();
               caches.open(CACHE).then((c) => c.put(event.request, copy));
             }
             return res;
           })
-          .catch(() => caches.match(event.request))
+          .catch(async () => {
+            const hit = await caches.match(event.request);
+            return hit || new Response(JSON.stringify({ error: "offline", offline: true }), { status: 503, headers: { "Content-Type": "application/json" } });
+          })
       );
     }
     return;
   }
+
   event.respondWith(
     caches.open(CACHE).then(async (cache) => {
       const cached = await cache.match(event.request);
       const fresh = fetch(event.request)
         .then((res) => {
-          // Static files only; never cache a range response or an error page.
           if (res.ok && res.status === 200 && res.type === "basic") cache.put(event.request, res.clone());
           return res;
         })
         .catch(() => cached);
-      if (url.pathname.startsWith("/fonts/") || url.pathname.startsWith("/icons/") || url.pathname.startsWith("/css/")) {
+      if (
+        url.pathname.startsWith("/fonts/") ||
+        url.pathname.startsWith("/icons/") ||
+        url.pathname.startsWith("/css/") ||
+        url.pathname.startsWith("/geo/")
+      ) {
         return cached || fresh;
       }
-      return fresh.then((r) => r || cached);
+      return fresh.then((r) => r || cached || caches.match("/app/mapa") || caches.match("/"));
     })
   );
 });
@@ -74,9 +162,10 @@ self.addEventListener("push", (event) => {
         /* ignore */
       }
       const alarm = data.level === "alarm" || data.level === "priority";
+      const quietNotice = data.level === "obserwacja" || data.level === "zrodla" || data.level === "odwolanie";
       await self.registration.showNotification(data.title || "Zorya", {
         body: data.body || "",
-        silent: data.level === "obserwacja" || data.level === "zrodla",
+        silent: quietNotice,
         requireInteraction: alarm,
         tag: data.tag || "zorya",
         icon: "/icons/app-icon-192.png",

@@ -418,6 +418,200 @@ export interface GnssSnapshot {
   attribution: string[];
   daily: { ok: boolean; date: string | null; fetched_at: string | null; error: string | null; cells: number };
   live: { enabled: boolean; ok: boolean; updated_at: string | null; error: string | null; provider: string | null;
-    window_min: number; cells: number; samples: number; hot_cells: number };
+    window_min: number; cells: number; samples: number; hot_cells: number; spoof_cells?: number };
   features: import("geojson").FeatureCollection;
 }
+
+export interface PseSnapshot {
+  ok: boolean;
+  enabled: boolean;
+  status: "normal" | "elevated" | "strained" | "unknown";
+  label_pl: string;
+  business_date?: string;
+  period?: string | null;
+  dtime_warsaw?: string | null;
+  demand_mw: number | null;
+  generation_mw: number | null;
+  wind_mw: number | null;
+  pv_mw: number | null;
+  oze_share_pct: number | null;
+  net_import_mw: number | null;
+  domestic_coverage_pct: number | null;
+  url: string;
+  fetched_at: string | null;
+  error: string | null;
+}
+
+export interface BalticItem {
+  id: string;
+  source: string;
+  category: "firing" | "closure" | "exercise" | "hazard" | "notice";
+  label_pl: string;
+  title: string;
+  summary: string;
+  url: string;
+  published_at: string;
+  center: [number, number] | null;
+  geometry: import("geojson").Geometry | null;
+  voivodeships: string[];
+}
+
+export interface BalticSnapshot {
+  enabled: boolean;
+  ok: boolean;
+  fetched_at: string | null;
+  error: string | null;
+  items: BalticItem[];
+}
+
+export interface RadiationStation {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  usvh: number;
+  level: "normal" | "elevated" | "alert";
+  anomaly: boolean;
+  voivodeship: string | null;
+  gmina: string | null;
+  measured_at: string;
+}
+
+export interface ThermalFireCluster {
+  id: string;
+  lat: number;
+  lon: number;
+  pixels: number;
+  frp_mw: number;
+  high_confidence: boolean;
+  latest_at: string | null;
+  gmina: string | null;
+  place_name: string;
+  voivodeship: string | null;
+}
+
+export interface EnvironmentSnapshot {
+  enabled: boolean;
+  generated_at: string;
+  radiation: {
+    enabled: boolean;
+    ok: boolean;
+    url: string;
+    status: "normal" | "elevated" | "alert";
+    label_pl: string;
+    station_count: number;
+    anomaly_count: number;
+    median_usvh: number | null;
+    max_usvh: number | null;
+    anomalies: RadiationStation[];
+    stations: RadiationStation[];
+    error?: string | null;
+  };
+  fires: {
+    enabled: boolean;
+    ok: boolean;
+    items: ThermalFireCluster[];
+    error: string | null;
+  };
+  hydro_gauges?: {
+    total_gauges: number;
+    alarm_gauges: number;
+    warning_gauges: number;
+    updated_at: string | null;
+  };
+}
+
+export interface StormContext {
+  active: boolean;
+  count: number;
+  title: string;
+  level: number;
+  note_pl: string;
+}
+
+export interface AdsbContext {
+  active: boolean;
+  count: number;
+  military: number;
+  closest_km: number;
+  callsigns: string[];
+  note_pl: string;
+}
+
+export interface BorderCamera {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  voivodeship: string;
+  powiat: string;
+  azimuth_deg: number;
+  view_label: string;
+  operator: string;
+  kind: "city" | "road" | "weather";
+  blackout: boolean;
+  status: "blackout" | "snapshot" | "link";
+  url: string | null;
+  snapshot_url: string | null;
+  note: string;
+}
+
+export interface BorderCrossing {
+  id: string;
+  name: string;
+  neighbor: "UA" | "BY" | "RU";
+  voivodeship: string;
+  road: string;
+  lat: number;
+  lon: number;
+  status: "open" | "closed";
+  wait_h: number | null;
+  url: string;
+}
+
+export interface MetarStation {
+  icao: string;
+  name: string;
+  lat: number | null;
+  lon: number | null;
+  temp_c: number | null;
+  wind_dir: number | null;
+  wind_kt: number | null;
+  visib_km: number | null;
+  ceiling_ft: number | null;
+  flt_cat: string | null;
+  raw: string;
+  acoustic_note_pl: string | null;
+  observed_at: string;
+}
+
+export interface BorderRoadAlert {
+  id: string;
+  title: string;
+  summary: string;
+  starts_at: string;
+  ends_at: string;
+  url: string | null;
+  voivodeships: string[];
+}
+
+export interface BorderSnapshot {
+  enabled: boolean;
+  generated_at: string;
+  cameras: BorderCamera[];
+  cameras_blackout: number;
+  crossings: BorderCrossing[];
+  buffer_zones: import("geojson").FeatureCollection;
+  metar: {
+    ok: boolean;
+    fetched_at: string | null;
+    error: string | null;
+    stations: MetarStation[];
+  };
+  roads: BorderRoadAlert[];
+  shelters_url: string;
+}
+
+export type FeedRevs = Record<string, string>;
+export type AppTab = "mapa" | "gmina" | "zglos";
+export type LayerPreset = "air" | "local" | "aviation";
