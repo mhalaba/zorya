@@ -8,6 +8,7 @@ import { uaCounts, uaDrawn } from "../mapaua";
 import { nearUkraine, useUaAreaReady } from "../map/uaArea";
 import { MapCanvas } from "../map/MapCanvas";
 import { MapHud } from "../components/Chrome";
+import { MarkSvg } from "../components/ui";
 import { MapDetail } from "../components/MapDetail";
 import { MapLayers, QuickChips } from "../components/MapLayers";
 import { MapSearch } from "../components/MapSearch";
@@ -74,7 +75,23 @@ export function Mapa() {
         <ReplayBar />
         <MapDetail />
       </MapErrorBoundary>
-      {connecting && !fusion && <div className="map-status">{s("home.loading")}</div>}
+      {connecting && !fusion && (
+        <div className="z-brand-splash" role="status" aria-live="polite">
+          <div className="z-splash-ring">
+            <MarkSvg />
+          </div>
+          <div className="z-splash-wm">{s("brand.wordmark")}</div>
+          <div className="z-splash-sub">{s("home.loading")}</div>
+        </div>
+      )}
+      {fusion && (
+        <div className="z-watermark" aria-hidden="true">
+          <MarkSvg />
+          <span>ZORYA.WEBSITE</span>
+          <span className="z-wm-sep">·</span>
+          <span>{fmtDayTime(fusion.generated_at)}</span>
+        </div>
+      )}
       {fusion && (
         <div className="map-attr">
           Ukraina: w locie {uaLive} · alarmy UA {ua} · NEPTUN {fusion.objects.length} · ADS-B {fusion.adsb.length} · NOTAM {notams} · lokalne {local}

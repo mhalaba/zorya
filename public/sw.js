@@ -1,5 +1,5 @@
 /* Zorya service worker — app shell, Polish/UA contour geometry, last live state, bounded tile LRU & Web Push */
-const CACHE = "zorya-v7";
+const CACHE = "zorya-v8";
 const TILE_CACHE = "zorya-tiles-v1";
 const MAX_TILES = 160;
 
@@ -168,8 +168,8 @@ self.addEventListener("push", (event) => {
         silent: quietNotice,
         requireInteraction: alarm,
         tag: data.tag || "zorya",
-        icon: "/icons/app-icon-192.png",
-        badge: "/icons/app-icon-192.png",
+        icon: "/icons/app-icon-180.png",
+        badge: "/icons/favicon-32.png",
         data: { url: data.url || "/app/mapa" },
       });
     })()

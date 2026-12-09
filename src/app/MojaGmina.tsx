@@ -6,6 +6,7 @@ import { azimuthDeg, haversineKm } from "../lib";
 import { LOCAL_META, localKindLabel, localWindow, visibleLocal } from "../overlays";
 import { openGmina } from "../place";
 import { syncPushSubscription, triggerTestPush } from "../push";
+import { MarkSvg } from "../components/ui";
 import { useStore } from "../store";
 import type { AdsbContext, PlaceInfo, StormContext, TrackedObject } from "../types";
 
@@ -212,6 +213,11 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
   return (
     <div className="z-civic-wrap">
       <div className="z-civic-inner">
+        <div className="z-civic-brand">
+          <MarkSvg />
+          <span className="z-civic-wm">ZORYA</span>
+          <span className="z-civic-tag">{mode === "zglos" ? "ZGŁOSZENIE TERENOWE" : "OCHRONA GMINY · PL"}</span>
+        </div>
         {webglError && (
           <div className="z-banner warn" role="status">
             <strong>Tryb tekstowy (bez WebGL):</strong> Twoja przeglądarka nie uruchomiła silnika 3D ({webglError}), ale pełny

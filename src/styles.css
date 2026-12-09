@@ -519,21 +519,51 @@ h1.screen { margin: 0; padding: var(--z-space-4) var(--z-space-4) var(--z-space-
   gap: 8px;
   pointer-events: none;
   color: var(--z-text);
-  background: color-mix(in srgb, var(--z-bg) 62%, transparent);
-  padding: 6px 8px;
+  background: color-mix(in srgb, var(--z-bg) 86%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--z-line-strong) 85%, transparent);
+  border-left: 2px solid #F0A35A;
+  border-radius: 6px;
+  padding: 7px 10px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+.z-brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 4px;
+}
+.z-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .map-hud .mark {
-  height: 16px;
+  height: 22px;
   width: auto;
-  opacity: 0.95;
+  opacity: 0.98;
+  filter: drop-shadow(0 0 6px rgba(240, 163, 90, 0.35));
 }
 .map-hud .wm {
   font-weight: 800;
-  letter-spacing: 0.1em;
-  font-size: 12px;
+  letter-spacing: 0.14em;
+  font-size: 15px;
   line-height: 1;
   text-transform: uppercase;
-  opacity: 0.95;
+  opacity: 0.98;
+}
+.z-brand-sub {
+  font-family: var(--z-font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  color: #F0A35A;
+  opacity: 0.9;
+  line-height: 1;
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .z-brand-sub { display: none; }
 }
 .map-diode {
   width: 8px;
@@ -1338,7 +1368,8 @@ footer.site-foot .support a { color: inherit; text-decoration: underline; text-u
 .z-hud-tabs button:hover { color: var(--z-text); }
 .z-hud-tabs button.on {
   background: var(--z-surface-2, #1b2434);
-  color: var(--z-text);
+  color: #fff;
+  border: 1px solid rgba(240, 163, 90, 0.65);
   font-weight: 600;
 }
 
@@ -1653,3 +1684,116 @@ footer.site-foot .support a { color: inherit; text-decoration: underline; text-u
 .z-recent-reports { border-top: 1px solid var(--z-line); padding-top: 10px; display: grid; gap: 8px; }
 .z-recent-reports h3 { margin: 0; font-size: 14px; }
 .z-rep-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; padding: 6px 8px; background: var(--z-bg); border: 1px solid var(--z-line); }
+
+/* ---- Brand Splash, Screenshot Watermark & Civic Header ---- */
+@keyframes z-radar-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(240, 163, 90, 0.45), 0 0 24px rgba(240, 163, 90, 0.18);
+  }
+  50% {
+    box-shadow: 0 0 0 14px rgba(240, 163, 90, 0), 0 0 32px rgba(240, 163, 90, 0.32);
+  }
+}
+.z-brand-splash {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  z-index: 6;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 20px 26px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--z-bg) 88%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in srgb, var(--z-line-strong) 85%, transparent);
+}
+.z-splash-ring {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1.5px solid rgba(240, 163, 90, 0.7);
+  background: rgba(240, 163, 90, 0.08);
+  animation: z-radar-pulse 2s ease-out infinite;
+}
+.z-splash-ring .mark {
+  height: 28px;
+  width: auto;
+}
+.z-splash-wm {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--z-text);
+}
+.z-splash-sub {
+  font-family: var(--z-font-mono);
+  font-size: 11px;
+  color: var(--z-text-2);
+}
+
+.z-watermark {
+  position: absolute;
+  left: max(var(--z-space-3), env(safe-area-inset-left));
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 28px);
+  z-index: 4;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--z-bg) 78%, transparent);
+  border: 1px solid color-mix(in srgb, var(--z-line-strong) 70%, transparent);
+  font-family: var(--z-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--z-text-2);
+  opacity: 0.88;
+}
+.z-watermark .mark {
+  height: 12px;
+  width: auto;
+  opacity: 0.95;
+}
+.z-wm-sep { color: #F0A35A; }
+.live-map.is-replay .z-watermark { display: none; }
+@media (max-width: 640px) {
+  .z-watermark { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 38px); }
+}
+
+.z-civic-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+.z-civic-brand .mark {
+  height: 20px;
+  width: auto;
+}
+.z-civic-wm {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--z-text);
+}
+.z-civic-tag {
+  font-family: var(--z-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  color: #F0A35A;
+  border: 1px solid rgba(240, 163, 90, 0.4);
+  background: rgba(240, 163, 90, 0.1);
+}

@@ -153,6 +153,12 @@ Do `/api/local-alerts` trafiają tylko wyłączenia trwające lub zaczynające s
 - Archiwum: dodatkowo `ZORYA_ARCHIVE_TOKEN` (nagłówek `Authorization: Bearer …` lub `?token=`); CSV neutralizuje formuły arkusza.
 - Zalecane: w `docker-compose.yml` publikować port tylko w LAN (np. `"192.168.1.10:8787:8787"`), przypiąć wersję obrazu `cloudflared` zamiast `latest`.
 
+## Kryptografia postkwantowa (PQC)
+
+- **Transport (TLS 1.3):** W produkcji przez **Cloudflare Tunnel** brzeg sieci negocjuje hybrydową wymianę kluczy **`X25519MLKEM768`** (NIST FIPS 203 ML-KEM + X25519), chroniąc ruch przed atakiem *harvest now, decrypt later*. Własny reverse proxy (Nginx / Caddy / HAProxy) powinien używać **OpenSSL 3.5+** (lub Go 1.24+) z włączonym `X25519MLKEM768`, a kontener Node — aktualnego obrazu `node:22-bookworm-slim` (Node 22.20+ / OpenSSL 3.5+ dla połączeń wychodzących `fetch`).
+- **Aplikacja (HMAC-SHA256 PoW):** Bezstanowy mechanizm anty-spam Proof-of-Work i porównania `timingSafeEqual` w `server/security.mjs` bazują na SHA-256 (~128-bitowe bezpieczeństwo kwantowe przed algorytmem Grovera).
+- **Web Push (VAPID / P-256):** Standard W3C Push (`web-push`) nadal wymaga krzywych P-256 (`p256dh`), które nie są postkwantowe — jest to ograniczenie specyfikacji przeglądarek. Zorya minimalizuje ekspozycję dzięki architekturze *zero-account* i *zero-PII* (brak kont, haseł i wrażliwych danych użytkownika w bazie ani w powiadomieniach).
+
 ## Warstwa rakiet MAPA.UA
 
 Serwer co 30 s (nigdy częściej, z backoffem przy błędach) pobiera `https://mapa.ua/api/v1/current` i podaje przycięte dane pod `GET /api/ua-threats` (obiekty starsze niż 60 min są odrzucane). Nazwy miejscowości z `/api/v1/geo/cities` (cache 1 dzień), liczba naruszeń przestrzeni PL z `/api/v1/countries?hours=12` (co 5 min). Na mapie: warstwa „Rakiety (UA)” (domyślnie włączona) oraz opcjonalnie KAB i drony. Wyłączenie: `MAPAUA_ENABLED=0` w `.env`, potem `docker compose up -d`. Uwaga: robots.txt MAPA.UA ma `Disallow: /api/`; jeśli MAPA.UA zgłosi sprzeciw, wyłączyć flagą.

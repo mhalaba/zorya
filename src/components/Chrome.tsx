@@ -29,9 +29,14 @@ export function MapHud() {
 
   return (
     <div className="map-hud">
-      <MarkSvg />
-      <span className="wm">{s("brand.wordmark")}</span>
-      <span className={`map-diode ${mode}`} title={label} aria-label={label} />
+      <div className="z-brand-lockup">
+        <MarkSvg />
+        <div className="z-brand-text">
+          <span className="wm">{s("brand.wordmark")}</span>
+          <span className="z-brand-sub">CZUWANIE ŚWITU · PL</span>
+        </div>
+        <span className={`map-diode ${mode}`} title={label} aria-label={label} />
+      </div>
       <nav className="z-hud-tabs" aria-label="Widok aplikacji">
         <button type="button" className={appTab === "mapa" ? "on" : ""} onClick={() => goTab("mapa")}>
           Mapa
