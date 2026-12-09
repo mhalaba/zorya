@@ -113,7 +113,10 @@ test("queryShelters, BORDER_CROSSINGS and BUFFER_ZONES keep valid geometry", () 
   assert.deepEqual(ring[0], ring[ring.length - 1]);
 });
 
-test("CAMERAS_CATALOG has valid geometry/TERYT metadata and covers Śląsk & Małopolska with OPSEC blackout", () => {
+test("CAMERAS_CATALOG has valid geometry/TERYT metadata and covers all Poland with deep Śląsk & Małopolska OPSEC blackout", () => {
+  assert.ok(CAMERAS_CATALOG.length >= 500, `expected >= 500 cameras, got ${CAMERAS_CATALOG.length}`);
+  assert.ok(new Set(CAMERAS_CATALOG.map((c) => c.voivodeship)).size >= 15, "expected nationwide voivodeship coverage");
+
   const seenIds = new Set();
   for (const cam of CAMERAS_CATALOG) {
     assert.ok(!seenIds.has(cam.id), `duplicate camera id: ${cam.id}`);
@@ -129,27 +132,27 @@ test("CAMERAS_CATALOG has valid geometry/TERYT metadata and covers Śląsk & Ma�
 
   const slaskie = CAMERAS_CATALOG.filter((c) => c.voivodeship === "slaskie");
   const malopolskie = CAMERAS_CATALOG.filter((c) => c.voivodeship === "malopolskie");
-  assert.ok(slaskie.length >= 40, `expected >= 40 slaskie cameras, got ${slaskie.length}`);
-  assert.ok(malopolskie.length >= 55, `expected >= 55 malopolskie cameras, got ${malopolskie.length}`);
+  assert.ok(slaskie.length >= 95, `expected >= 95 slaskie cameras, got ${slaskie.length}`);
+  assert.ok(malopolskie.length >= 190, `expected >= 190 malopolskie cameras, got ${malopolskie.length}`);
 
   // Voivodeship priority redacts all slaskie cameras while leaving malopolskie visible
   const slAlarm = evaluateCameras(
     { voivodeships: [{ id: "slaskie", level: "priority" }], powiaty: { list: [] } },
     []
   );
-  assert.equal(slAlarm.find((c) => c.id === "cam-sl-katowice-rynek").blackout, true);
-  assert.equal(slAlarm.find((c) => c.id === "cam-sl-katowice-rynek").url, null);
-  assert.equal(slAlarm.find((c) => c.id === "cam-sl-bielsko-rynek").blackout, true);
-  assert.equal(slAlarm.find((c) => c.id === "cam-mp-krakow-rynek").blackout, false);
-  assert.ok(slAlarm.find((c) => c.id === "cam-mp-krakow-rynek").url?.startsWith("https://"));
+  assert.equal(slAlarm.find((c) => c.id === "cam-wc-katowice-rynek").blackout, true);
+  assert.equal(slAlarm.find((c) => c.id === "cam-wc-katowice-rynek").url, null);
+  assert.equal(slAlarm.find((c) => c.id === "cam-wc-bielsko-biala-stary-rynek").blackout, true);
+  assert.equal(slAlarm.find((c) => c.id === "cam-wc-krakow-rynek").blackout, false);
+  assert.ok(slAlarm.find((c) => c.id === "cam-wc-krakow-rynek").url?.startsWith("https://"));
 
   // Powiat 1261 (Kraków) priority redacts Kraków cameras while leaving 1217 (Zakopane) visible
   const krkAlarm = evaluateCameras(
     { voivodeships: [{ id: "malopolskie", level: "watch" }], powiaty: { list: [["1261", "p", 4.5, 0, 10]] } },
     []
   );
-  assert.equal(krkAlarm.find((c) => c.id === "cam-mp-krakow-rynek").blackout, true);
-  assert.equal(krkAlarm.find((c) => c.id === "cam-mp-krakow-rynek").url, null);
-  assert.equal(krkAlarm.find((c) => c.id === "cam-mp-zakopane-krupowki").blackout, false);
-  assert.ok(krkAlarm.find((c) => c.id === "cam-mp-zakopane-krupowki").url?.startsWith("https://"));
+  assert.equal(krkAlarm.find((c) => c.id === "cam-wc-krakow-rynek").blackout, true);
+  assert.equal(krkAlarm.find((c) => c.id === "cam-wc-krakow-rynek").url, null);
+  assert.equal(krkAlarm.find((c) => c.id === "cam-wc-zakopane-krupowki-street-poland").blackout, false);
+  assert.ok(krkAlarm.find((c) => c.id === "cam-wc-zakopane-krupowki-street-poland").url?.startsWith("https://"));
 });
