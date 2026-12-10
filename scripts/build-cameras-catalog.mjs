@@ -366,6 +366,83 @@ const SKYLINE_CAMERAS = [
     url: "https://www.skylinewebcams.com/pl/webcam/poland/lesser-poland-voivodeship/jurgow/ski-area.html",
     kind: "weather",
   },
+  {
+    id: "cam-sky-gdansk-motlawa",
+    name: "Gdańsk — Stare Miasto i Motława",
+    lat: 54.3485,
+    lon: 18.6592,
+    azimuth_deg: 90,
+    view_label: "kamera 24/7 — Stare Miasto i Motława",
+    operator: "SkylineWebcams",
+    url: "https://www.skylinewebcams.com/pl/webcam/poland/pomerania/gdansk/gdansk.html",
+    kind: "city",
+  },
+  {
+    id: "cam-sky-sopot-plaza",
+    name: "Sopot — Plaża i Zatoka Gdańska",
+    lat: 54.4461,
+    lon: 18.5714,
+    azimuth_deg: 60,
+    view_label: "kamera 24/7 — Plaża w Sopocie",
+    operator: "SkylineWebcams",
+    url: "https://www.skylinewebcams.com/pl/webcam/poland/pomerania/sopot/sopot-beach.html",
+    kind: "weather",
+  },
+  {
+    id: "cam-sky-lodz-piotrowska",
+    name: "Łódź — ul. Piotrowska",
+    lat: 51.7669,
+    lon: 19.4562,
+    azimuth_deg: 90,
+    view_label: "kamera 24/7 — ul. Piotrowska",
+    operator: "SkylineWebcams",
+    url: "https://www.skylinewebcams.com/pl/webcam/poland/lodz-voivodeship/lodz/lodz.html",
+    kind: "city",
+  },
+  {
+    id: "cam-sky-elblag-starowka",
+    name: "Elbląg — Stare Miasto",
+    lat: 54.1583,
+    lon: 19.3961,
+    azimuth_deg: 90,
+    view_label: "kamera 24/7 — Stare Miasto w Elblągu",
+    operator: "SkylineWebcams",
+    url: "https://www.skylinewebcams.com/pl/webcam/poland/warmian-masurian-voivodeship/elblag/stare-miasto.html",
+    kind: "city",
+  },
+  {
+    id: "cam-sky-sandomierz-rynek",
+    name: "Sandomierz — Rynek Starego Miasta",
+    lat: 50.6791,
+    lon: 21.7495,
+    azimuth_deg: 90,
+    view_label: "kamera 24/7 — Rynek w Sandomierzu",
+    operator: "SkylineWebcams",
+    url: "https://www.skylinewebcams.com/pl/webcam/poland/swietokrzyskie-voivodeship/sandomierz/rynek-starego-miasta.html",
+    kind: "city",
+  },
+  {
+    id: "cam-sky-jelenia-gora-ratusz",
+    name: "Jelenia Góra — Plac Ratuszowy",
+    lat: 50.9035,
+    lon: 15.7344,
+    azimuth_deg: 90,
+    view_label: "kamera 24/7 — Plac Ratuszowy",
+    operator: "SkylineWebcams",
+    url: "https://www.skylinewebcams.com/pl/webcam/poland/lower-silesian-voivodeship/jelenia-gora/plac-ratuszowy.html",
+    kind: "city",
+  },
+  {
+    id: "cam-sky-spalona",
+    name: "Spalona — Góry Bystrzyckie",
+    lat: 50.2647,
+    lon: 16.5356,
+    azimuth_deg: 180,
+    view_label: "kamera 24/7 — Góry Bystrzyckie",
+    operator: "SkylineWebcams",
+    url: "https://www.skylinewebcams.com/pl/webcam/poland/lower-silesian-voivodeship/spalona/ski-resort-spalona.html",
+    kind: "weather",
+  },
 ];
 
 const CURATED_EXTRA_CAMERAS = [
@@ -833,10 +910,26 @@ function classifyKind(cam, name) {
   return "weather";
 }
 
+const OPSEC_AND_INDOOR_SKIP_RE =
+  /parafia|msza|kościół|kosciol|sanktuarium|bazylik|kaplic|pszczo|przedszkol|karmnik|bocian|gniazd|żubr|zubr|zwierz|sokol|sokół|orzeł|orzel|cmentarz|lotnisk|elektrown|blok energet|rafineri|wojsk|poligon|baza|jednostk|radar/i;
+
+function distMeters(lat1, lon1, lat2, lon2) {
+  const R = 6_371_000;
+  const r = Math.PI / 180;
+  const dLat = (lat2 - lat1) * r;
+  const dLon = (lon2 - lon1) * r;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
 function finalizeEntry(raw) {
   const g = gminaAt(raw.lat, raw.lon);
   if (!g) {
     throw new Error(`Coordinates outside Poland for ${raw.id}: ${raw.lat}, ${raw.lon}`);
+  }
+  const u = new URL(raw.url);
+  if (u.protocol !== "https:") {
+    throw new Error(`Non-https camera url for ${raw.id}: ${raw.url}`);
   }
   return {
     id: raw.id,
@@ -848,7 +941,7 @@ function finalizeEntry(raw) {
     azimuth_deg: raw.azimuth_deg,
     view_label: raw.view_label,
     operator: raw.operator,
-    url: raw.url,
+    url: u.href,
     snapshot_url: null,
     kind: raw.kind,
   };
@@ -859,7 +952,6 @@ async function fetchWebCameraMap() {
   if (!res.ok) throw new Error(`HTTP ${res.status} fetching webcamera.pl/mapa`);
   const html = await res.text();
   const re = /"([a-z0-9-]+)":\{"cam":"([^"]+)","tags":\[[^\]]*\],"url":"([^"]+)","name":"([^"]+)","is_new":(?:true|false),"is_inactive":(true|false)[^}]*"lat":"([0-9.-]+)","lng":"([0-9.-]+)"\}/g;
-  const skipRe = /parafia|msza|pszczo|przedszkol|karmnik|bocian|gniazd/i;
 
   const out = [];
   for (const m of html.matchAll(re)) {
@@ -873,7 +965,7 @@ async function fetchWebCameraMap() {
     if (!url.startsWith("https://")) continue;
 
     let name = JSON.parse(`"${rawName}"`).replace(/\s*NOWOŚĆ\s*/gi, " ").replace(/\s*-\s*$/g, "").replace(/\s+/g, " ").trim();
-    if (!name || skipRe.test(name) || skipRe.test(cam)) continue;
+    if (!name || OPSEC_AND_INDOOR_SKIP_RE.test(name) || OPSEC_AND_INDOOR_SKIP_RE.test(cam)) continue;
 
     const g = gminaAt(lat, lon);
     if (!g) continue;
@@ -893,22 +985,81 @@ async function fetchWebCameraMap() {
   return out;
 }
 
+async function fetchKamerki24Map() {
+  const res = await fetch("https://kamerki24.com/api/mapa.json", { signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching kamerki24.com/api/mapa.json`);
+  const { m, k } = await res.json();
+  if (!Array.isArray(m) || !Array.isArray(k)) throw new Error("Unexpected kamerki24 payload");
+
+  const out = [];
+  for (const [lngRaw, latRaw, idNum, labelRaw, slug, townIdx] of k) {
+    const lat = Number(latRaw);
+    const lon = Number(lngRaw);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const relPath = String(m[townIdx]?.[1] || "") + String(slug || "") + ".html";
+    if (!relPath.startsWith("/Polska/")) continue;
+
+    const g = gminaAt(lat, lon);
+    if (!g) continue;
+
+    const town = String(m[townIdx]?.[0] || g.name).trim();
+    const sub = String(labelRaw || "").replace(/\s+/g, " ").trim();
+    if (OPSEC_AND_INDOOR_SKIP_RE.test(`${town} ${sub} ${relPath}`)) continue;
+
+    const fullName = sub && !sub.toLowerCase().includes(town.toLowerCase()) ? `${town} — ${sub}` : (sub || town);
+    const kind = classifyKind(String(slug || ""), fullName);
+    out.push({
+      id: `cam-k24-${idNum}`,
+      name: fullName.slice(0, 100),
+      lat: Number(lat.toFixed(5)),
+      lon: Number(lon.toFixed(5)),
+      azimuth_deg: kind === "city" ? 90 : 180,
+      view_label: kind === "city" ? `kamera miejska (${g.name})` : kind === "road" ? `podgląd drogowy (${g.name})` : `kamera pogodowa / panorama (${g.name})`,
+      operator: "Kamerki24",
+      url: `https://kamerki24.com${encodeURI(relPath)}`,
+      kind,
+    });
+  }
+  return out;
+}
+
 async function main() {
-  const wcCams = await fetchWebCameraMap();
+  const [wcCams, k24Cams] = await Promise.all([fetchWebCameraMap(), fetchKamerki24Map()]);
   const seenIds = new Set();
+  const pts = [];
   const all = [];
 
+  const pushCamera = (raw) => {
+    if (seenIds.has(raw.id)) return false;
+    const entry = finalizeEntry(raw);
+    seenIds.add(entry.id);
+    pts.push([entry.lat, entry.lon]);
+    all.push(entry);
+    return true;
+  };
+
   for (const raw of [...FRONTIER_CAMERAS, ...wcCams, ...TOPR_CAMERAS, ...SKYLINE_CAMERAS, ...CURATED_EXTRA_CAMERAS]) {
+    pushCamera(raw);
+  }
+
+  let skippedNear = 0;
+  for (const raw of k24Cams) {
     if (seenIds.has(raw.id)) continue;
-    seenIds.add(raw.id);
-    all.push(finalizeEntry(raw));
+    const isNear = pts.some(
+      ([plat, plon]) => Math.abs(plat - raw.lat) < 0.0006 && Math.abs(plon - raw.lon) < 0.0009 && distMeters(plat, plon, raw.lat, raw.lon) < 60
+    );
+    if (isNear) {
+      skippedNear++;
+      continue;
+    }
+    pushCamera(raw);
   }
 
   fs.writeFileSync(OUT_PATH, JSON.stringify(all, null, 2) + "\n", "utf8");
 
   const byWoj = {};
   for (const c of all) byWoj[c.voivodeship] = (byWoj[c.voivodeship] || 0) + 1;
-  console.log(`Wrote ${all.length} validated civilian cameras -> ${OUT_PATH}`);
+  console.log(`Wrote ${all.length} validated civilian cameras (skipped ${skippedNear} <60m dupes) -> ${OUT_PATH}`);
   console.log("By voivodeship:", byWoj);
   console.log("Śląsk powiaty:", new Set(all.filter((c) => c.voivodeship === "slaskie").map((c) => c.powiat)).size);
   console.log("Małopolska powiaty:", new Set(all.filter((c) => c.voivodeship === "malopolskie").map((c) => c.powiat)).size);

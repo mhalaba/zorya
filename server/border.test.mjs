@@ -113,27 +113,32 @@ test("queryShelters, BORDER_CROSSINGS and BUFFER_ZONES keep valid geometry", () 
   assert.deepEqual(ring[0], ring[ring.length - 1]);
 });
 
-test("CAMERAS_CATALOG has valid geometry/TERYT metadata and covers all Poland with deep Śląsk & Małopolska OPSEC blackout", () => {
-  assert.ok(CAMERAS_CATALOG.length >= 500, `expected >= 500 cameras, got ${CAMERAS_CATALOG.length}`);
-  assert.ok(new Set(CAMERAS_CATALOG.map((c) => c.voivodeship)).size >= 15, "expected nationwide voivodeship coverage");
+test("CAMERAS_CATALOG has valid geometry/TERYT metadata and covers all 16 voivodeships with deep Śląsk & Małopolska OPSEC blackout", () => {
+  assert.ok(CAMERAS_CATALOG.length >= 1500, `expected >= 1500 cameras, got ${CAMERAS_CATALOG.length}`);
 
+  const byWoj = new Map();
   const seenIds = new Set();
   for (const cam of CAMERAS_CATALOG) {
     assert.ok(!seenIds.has(cam.id), `duplicate camera id: ${cam.id}`);
     seenIds.add(cam.id);
     assert.ok(cam.url.startsWith("https://"), `expected https url for ${cam.id}: ${cam.url}`);
+    assert.doesNotThrow(() => new URL(cam.url), `invalid url for ${cam.id}: ${cam.url}`);
     assert.equal(cam.snapshot_url, null, `expected snapshot_url === null for ${cam.id}`);
     assert.ok(["city", "weather", "road"].includes(cam.kind), `invalid kind for ${cam.id}: ${cam.kind}`);
     const g = gminaAt(cam.lat, cam.lon);
     assert.ok(g, `coordinates outside Poland for ${cam.id}`);
     assert.equal(g.woj, cam.voivodeship, `voivodeship mismatch for ${cam.id}`);
     assert.equal(g.pow, cam.powiat, `powiat mismatch for ${cam.id}`);
+    byWoj.set(cam.voivodeship, (byWoj.get(cam.voivodeship) || 0) + 1);
   }
 
-  const slaskie = CAMERAS_CATALOG.filter((c) => c.voivodeship === "slaskie");
-  const malopolskie = CAMERAS_CATALOG.filter((c) => c.voivodeship === "malopolskie");
-  assert.ok(slaskie.length >= 95, `expected >= 95 slaskie cameras, got ${slaskie.length}`);
-  assert.ok(malopolskie.length >= 190, `expected >= 190 malopolskie cameras, got ${malopolskie.length}`);
+  assert.equal(byWoj.size, 16, `expected all 16 voivodeships covered, got ${byWoj.size}`);
+  for (const [woj, count] of byWoj) {
+    assert.ok(count >= 18, `expected >= 18 cameras in ${woj}, got ${count}`);
+  }
+
+  assert.ok((byWoj.get("slaskie") || 0) >= 180, `expected >= 180 slaskie cameras, got ${byWoj.get("slaskie")}`);
+  assert.ok((byWoj.get("malopolskie") || 0) >= 340, `expected >= 340 malopolskie cameras, got ${byWoj.get("malopolskie")}`);
 
   // Voivodeship priority redacts all slaskie cameras while leaving malopolskie visible
   const slAlarm = evaluateCameras(
