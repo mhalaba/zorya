@@ -6,9 +6,29 @@ import { azimuthDeg, haversineKm } from "../lib";
 import { LOCAL_META, localKindLabel, localWindow, visibleLocal } from "../overlays";
 import { openGmina } from "../place";
 import { syncPushSubscription, triggerTestPush } from "../push";
+import { shareSituationCard } from "../shareCard";
 import { MarkSvg } from "../components/ui";
 import { useStore } from "../store";
-import type { AdsbContext, PlaceInfo, StormContext, TrackedObject } from "../types";
+import type { AdsbContext, PlaceInfo, SeismicContext, SheltersResponse, StormContext, TrackedObject } from "../types";
+
+const RADIO_BY_VOIV: Record<string, string> = {
+  slaskie: "Polskie Radio Katowice — 102,2 / 97,0 MHz",
+  malopolskie: "Radio Kraków — 101,6 / 90,0 MHz",
+  podkarpackie: "Polskie Radio Rzeszów — 90,5 / 92,0 MHz",
+  lubelskie: "Radio Lublin — 102,2 / 89,9 MHz",
+  podlaskie: "Polskie Radio Białystok — 99,4 / 98,6 MHz",
+  "warminsko-mazurskie": "Radio Olsztyn — 103,2 / 99,6 MHz",
+  mazowieckie: "Radio dla Ciebie (RDC) — 101,0 MHz",
+  pomorskie: "Radio Gdańsk — 103,7 / 91,1 MHz",
+  zachodniopomorskie: "Radio Szczecin — 92,0 / 98,7 MHz",
+  dolnoslaskie: "Radio Wrocław — 102,3 / 96,7 MHz",
+  wielkopolskie: "Radio Poznań — 100,9 / 91,1 MHz",
+  lodzkie: "Radio Łódź — 99,2 MHz",
+  opolskie: "Radio Opole — 103,2 / 101,2 MHz",
+  swietokrzyskie: "Radio Kielce — 101,4 MHz",
+  "kujawsko-pomorskie": "Radio PiK — 100,1 / 100,3 MHz",
+  lubuskie: "Radio Zachód — 103,0 / 106,0 MHz",
+};
 
 interface SearchHit {
   type: string;
@@ -77,13 +97,19 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
   const [hits, setHits] = useState<SearchHit[]>([]);
   const [geoBusy, setGeoBusy] = useState(false);
   const [pushMsg, setPushMsg] = useState<string | null>(null);
+  const [shelters, setShelters] = useState<SheltersResponse | null>(null);
 
   // Civic report state
   const [repKind, setRepKind] = useState<(typeof REPORT_TYPES)[number]["id"]>("huk");
   const [repNote, setRepNote] = useState("");
   const [repCoords, setRepCoords] = useState<{ lat: number; lon: number; label: string } | null>(null);
   const [repBusy, setRepBusy] = useState(false);
-  const [repFeedback, setRepFeedback] = useState<{ text: string; storm?: StormContext; adsb?: AdsbContext } | null>(null);
+  const [repFeedback, setRepFeedback] = useState<{
+    text: string;
+    storm?: StormContext;
+    adsb?: AdsbContext;
+    seismic?: SeismicContext;
+  } | null>(null);
 
   const base = (backendUrl || "").replace(/\/$/, "");
 
@@ -173,6 +199,19 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
   };
 
   const watchedIds = [...new Set([...watchGminy.map((g) => g.id), ...(selectedGmina ? [selectedGmina.gmina.id] : [])])];
+  const primaryId = selectedGmina?.gmina.id || watchGminy[0]?.id || null;
+  const primaryPlace = primaryId ? placesMap[primaryId] ?? null : null;
+
+  useEffect(() => {
+    const anchor = primaryPlace?.gmina?.anchor;
+    if (!anchor) return;
+    fetch(`${base}/api/shelters?lat=${anchor[1]}&lon=${anchor[0]}&km=25`)
+      .then((r) => (r.ok ? (r.json() as Promise<SheltersResponse>) : null))
+      .then((d) => {
+        if (d) setShelters(d);
+      })
+      .catch(() => undefined);
+  }, [base, primaryPlace?.gmina.id, primaryPlace?.gmina.anchor]);
 
   const submitCivicReport = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,6 +243,7 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
           : "Zgłoszenie przyjęte (współrzędne zaokrąglone do siatki 500 m). Możesz je wycofać w ciągu 10 minut.",
         storm: res.storm_context,
         adsb: res.adsb_context,
+        seismic: res.seismic_context,
       });
     } finally {
       setRepBusy(false);
@@ -336,6 +376,11 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                 {repFeedback.adsb && (
                   <p className="z-storm-note">
                     <strong>Ruch lotniczy ADS-B:</strong> {repFeedback.adsb.note_pl}
+                  </p>
+                )}
+                {repFeedback.seismic && (
+                  <p className="z-storm-note">
+                    <strong>Sejsmika EMSC / IGPAS:</strong> {repFeedback.seismic.note_pl}
                   </p>
                 )}
               </div>
@@ -584,11 +629,50 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                   </div>
                 </div>
                 <div className="z-res-tile">
-                  <div className="z-label">Morze Bałtyckie (BHMW / UM)</div>
+                  <div className="z-label">Morze Bałtyckie (BHMW / UM / AIS)</div>
                   <div className="z-res-main">
                     {baltic?.ok ? `${baltic.items.length} aktywnych komunikatów morskich` : "Monitoring stref przybrzeżnych"}
+                    {baltic?.ais?.configured
+                      ? ` · AIS: ${baltic.ais.vessel_count} jednostek${baltic.ais.anomaly_count > 0 ? ` (${baltic.ais.anomaly_count} anomalii)` : ""}`
+                      : ""}
                   </div>
-                  <div className="z-muted">Strzelania, ćwiczenia i strefy zamknięte na południowym Bałtyku</div>
+                  <div className="z-muted">
+                    {baltic?.ais?.anomalies?.length
+                      ? baltic.ais.anomalies[0].anomaly_note_pl
+                      : "Strzelania, ćwiczenia, strefy zamknięte i nadzór infrastruktury podmorskiej"}
+                  </div>
+                </div>
+                <div className="z-res-tile">
+                  <div className="z-label">Jakość powietrza i smugi (GIOŚ / Open-Meteo)</div>
+                  <div className="z-res-main">{env?.air?.label_pl ?? "Ładowanie stacji jakości powietrza…"}</div>
+                  <div className="z-muted">
+                    {env?.air?.stations?.find((st) => st.plume_note_pl)?.plume_note_pl ||
+                      (env?.air?.station_count
+                        ? `${env.air.station_count} węzłów (PM2.5, PM10, SO₂, NO₂ i wektor wiatru)`
+                        : "Korelacja pyłów, pożarów VIIRS i kierunku wiatru")}
+                  </div>
+                </div>
+                <div className="z-res-tile">
+                  <div className="z-label">Sejsmika i wstrząsy górnicze (EMSC / IGPAS)</div>
+                  <div className="z-res-main">{env?.seismic?.label_pl ?? "Monitoring sejsmiczny aktywny"}</div>
+                  <div className="z-muted">
+                    {env?.seismic?.items?.length
+                      ? `Ostatni: ${env.seismic.items[0].place_name} · M${env.seismic.items[0].mag.toFixed(1).replace(".", ",")} · ${fmtDayTime(env.seismic.items[0].time)}`
+                      : "Automatyczna korelacja ze zgłoszeniami huku na Śląsku i w Małopolsce"}
+                  </div>
+                </div>
+                <div className="z-res-tile">
+                  <div className="z-label">Transport: drogi i kolej (KPD / PKP / RSO)</div>
+                  <div className="z-res-main">
+                    {border
+                      ? `Drogi: ${border.roads.length} utrudnień · Kolej PKP: ${border.rail?.length ?? 0}`
+                      : "Monitoring szlaków komunikacyjnych"}
+                  </div>
+                  <div className="z-muted">
+                    {border?.rail?.[0]?.title ||
+                      border?.roads?.[0]?.title ||
+                      "Brak aktywnych poważnych blokad A/S/DK i magistral PKP PLK"}
+                  </div>
                 </div>
                 <div className="z-res-tile">
                   <div className="z-label">Pas przygraniczny: METAR, przejścia i schrony</div>
@@ -717,6 +801,101 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                 </button>
               </div>
               {pushMsg && <p className="z-push-msg">{pushMsg}</p>}
+            </section>
+
+            {/* 3b. Printable Offline 72h Emergency Card + Branded PNG Situation Share */}
+            <section className="z-card z-emergency-card" aria-labelledby="karta-awaryjna-title">
+              <div className="z-card-head">
+                <div>
+                  <h2 id="karta-awaryjna-title">Karta awaryjna gminy (Offline / Druk PDF 72h)</h2>
+                  <p className="z-muted">
+                    {primaryPlace
+                      ? `Gmina ${primaryPlace.gmina.name} · ${primaryPlace.gmina.powiat.label} (${state?.voivodeships.find((v) => v.id === primaryPlace.voivodeship)?.name || primaryPlace.voivodeship}) · TERYT ${primaryPlace.gmina.id}`
+                      : "Wybierz gminę powyżej, aby dopasować najbliższe SOR/MDS i lokalne pasmo radiowe."}
+                  </p>
+                </div>
+                <div className="z-head-actions no-print">
+                  <button type="button" className="z-btn" onClick={() => window.print()}>
+                    Drukuj / Zapisz PDF (72h)
+                  </button>
+                  <button
+                    type="button"
+                    className="z-btn primary"
+                    onClick={() => {
+                      const powRow = primaryPlace ? powMap.get(primaryPlace.gmina.powiat.id) : undefined;
+                      const voivRow = primaryPlace ? state?.voivodeships.find((v) => v.id === primaryPlace.voivodeship) : undefined;
+                      void shareSituationCard(
+                        primaryPlace
+                          ? {
+                              gminaName: primaryPlace.gmina.name,
+                              powiatLabel: primaryPlace.gmina.powiat.label,
+                              gminaLevel: powRow?.level ?? voivRow?.level ?? "info",
+                              gminaPoints: powRow?.points ?? voivRow?.points ?? 0,
+                            }
+                          : undefined
+                      );
+                    }}
+                  >
+                    Udostępnij kartę sytuacji (PNG)
+                  </button>
+                </div>
+              </div>
+
+              <div className="z-emergency-grid">
+                <div className="z-res-tile">
+                  <div className="z-label">Najbliższe SOR i miejsca schronienia (MDS)</div>
+                  {shelters?.items?.length ? (
+                    <ul className="z-em-list">
+                      {shelters.items.slice(0, 5).map((sh) => (
+                        <li key={sh.id}>
+                          <b>{sh.name}</b> ({sh.dist_km} km) — <span className="z-muted">{sh.address || sh.kind}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="z-muted">
+                      {primaryPlace
+                        ? "Brak punktów w promieniu 25 km lub brak połączenia — sprawdź rejestr PSP."
+                        : "Wyszukaj gminę, aby wyświetlić najbliższe punkty ratunkowe."}
+                    </div>
+                  )}
+                  <div className="z-muted">
+                    Oficjalna mapa schronów PSP:{" "}
+                    <a href={shelters?.official_url || "https://schrony.straz.gov.pl/"} target="_blank" rel="noopener noreferrer">
+                      schrony.straz.gov.pl ↗
+                    </a>
+                  </div>
+                </div>
+
+                <div className="z-res-tile">
+                  <div className="z-label">Awaryjny nasłuch radiowy (bez internetu)</div>
+                  <div className="z-res-main">
+                    {primaryPlace ? RADIO_BY_VOIV[primaryPlace.voivodeship] || "Regionalne Polskie Radio FM" : "Wybierz gminę dla częstotliwości FM"}
+                  </div>
+                  <div className="z-muted">
+                    Ogólnopolskie fale długie (cały kraj, na wypadek awarii nadajników FM/sieci):{" "}
+                    <strong>Polskie Radio Jedynka — 225 kHz LW</strong>
+                  </div>
+                  <div className="z-label" style={{ marginTop: 6 }}>Numery alarmowe i służby</div>
+                  <div className="z-muted">
+                    <strong>112</strong> alarmowy · <strong>999</strong> pogotowie · <strong>998</strong> straż · <strong>997</strong> policja ·{" "}
+                    <strong>991</strong> prąd · <strong>992</strong> gaz · <strong>993</strong> ciepło · <strong>994</strong> woda ·{" "}
+                    <strong>987</strong> WCZK
+                  </div>
+                </div>
+
+                <div className="z-res-tile">
+                  <div className="z-label">Checklista gotowości na 72 godziny</div>
+                  <ul className="z-em-list">
+                    <li>Woda pitna: min. 3 litry na osobę na dobę + tabletki do uzdatniania</li>
+                    <li>Radio na baterie (FM + 225 kHz) i naładowany powerbank</li>
+                    <li>Apteczka, leki stałe na 7 dni, opatrunki i maseczki FFP2</li>
+                    <li>Dokumenty w wodoodpornej teczce + gotówka w niskich nominałach</li>
+                    <li>Latarka, zapas baterii, zapalniczka i gwizdek sygnalizacyjny</li>
+                    <li>Żywność niewymagająca gotowania i zasilania elektrycznego</li>
+                  </ul>
+                </div>
+              </div>
             </section>
 
             {/* 4. Compact 16-voivodeship overview table (works 100% without WebGL) */}

@@ -4,7 +4,8 @@ import { useStore } from "../store";
 import { MAPAUA_URL, NEPTUN_URL, uaCounts, uaDrawn } from "../mapaua";
 import { nearUkraine, useUaAreaReady } from "../map/uaArea";
 import { GNSS_COLORS, GPSJAM_URL, IODA_URL, LOCAL_META, LOCAL_ORDER, NET_COLORS, visibleLocal } from "../overlays";
-import type { LocalCategory } from "../types";
+import { shareSituationCard } from "../shareCard";
+import type { CameraKind, LocalCategory } from "../types";
 
 /** Always-visible shortcuts: NOTAM list, local alerts list, and 12 h Replay toggle. */
 export function QuickChips() {
@@ -57,6 +58,14 @@ export function QuickChips() {
       >
         Archiwum 12h
       </button>
+      <button
+        type="button"
+        className="mq-chip"
+        onClick={() => void shareSituationCard()}
+        title="Pobierz lub udostępnij grafikę PNG z bieżącą sytuacją Zorya"
+      >
+        Karta PNG
+      </button>
     </div>
   );
 }
@@ -83,6 +92,7 @@ export function MapLayers() {
       gnssOn: s.gnssOn,
       balticOn: s.balticOn,
       camerasOn: s.camerasOn,
+      camKinds: s.camKinds,
       borderOn: s.borderOn,
       showCivAdsb: s.showCivAdsb,
       showMilAdsb: s.showMilAdsb,
@@ -91,6 +101,7 @@ export function MapLayers() {
       uaBombsOn: s.uaBombsOn,
       uaDronesOn: s.uaDronesOn,
       setOverlay: s.setOverlay,
+      setCamKind: s.setCamKind,
       setLocalCat: s.setLocalCat,
       setUaLayer: s.setUaLayer,
       setListPanel: s.setListPanel,
@@ -149,8 +160,11 @@ export function MapLayers() {
             )}
             <label>
               <input type="checkbox" checked={st.balticOn} onChange={(e) => st.setOverlay("balticOn", e.target.checked)} />
-              <span className="ua-sw" style={{ background: "#38BDF8" }} /> Bałtyk (BHMW / Urzędy Morskie){" "}
-              <span className="muted">{baltic?.items.length ?? 0}</span>
+              <span className="ua-sw" style={{ background: "#38BDF8" }} /> Bałtyk (BHMW / UM / AIS){" "}
+              <span className="muted">
+                {baltic?.items.length ?? 0}
+                {(baltic?.ais?.anomaly_count ?? 0) > 0 ? ` · ${baltic!.ais!.anomaly_count} AIS⚠` : ""}
+              </span>
             </label>
             <label>
               <input type="checkbox" checked={st.showMilAdsb} onChange={(e) => st.setShowMilAdsb(e.target.checked)} />
@@ -164,7 +178,7 @@ export function MapLayers() {
               Lista NOTAM / AUP ({air?.notam.items.length ?? 0}) →
             </button>
 
-            <div className="ly-h">Pas przygraniczny</div>
+            <div className="ly-h">Kamery i pas przygraniczny</div>
             <label title="Wyłącznie publiczne kamery cywilne — automatycznie wstrzymywane podczas alarmu (OPSEC)">
               <input type="checkbox" checked={st.camerasOn} onChange={(e) => st.setOverlay("camerasOn", e.target.checked)} />
               <span className="ua-sw" style={{ background: "#9AA8B8" }} /> Kamery publiczne (auto-OPSEC){" "}
@@ -173,6 +187,29 @@ export function MapLayers() {
                 {border && border.cameras_blackout > 0 ? ` · ${border.cameras_blackout} wstrzym.` : ""}
               </span>
             </label>
+            {st.camerasOn && (
+              <div className="z-cam-kinds">
+                {(
+                  [
+                    ["city", "Miejskie"],
+                    ["weather", "Pogodowe/Górskie"],
+                    ["road", "Drogowe"],
+                  ] as [CameraKind, string][]
+                ).map(([kind, label]) => (
+                  <label key={kind} className="z-cam-kind-chip">
+                    <input
+                      type="checkbox"
+                      checked={st.camKinds?.[kind] !== false}
+                      onChange={(e) => st.setCamKind(kind, e.target.checked)}
+                    />
+                    <span>{label}</span>
+                    <span className="muted">
+                      {(border?.cameras ?? []).filter((c) => c.kind === kind).length}
+                    </span>
+                  </label>
+                ))}
+              </div>
+            )}
             <label title="Przejścia graniczne UA/BY/RU oraz strefa buforowa MSWiA">
               <input type="checkbox" checked={st.borderOn} onChange={(e) => st.setOverlay("borderOn", e.target.checked)} />
               <span className="ua-sw" style={{ background: "#22C55E" }} /> Przejścia i strefa buforowa{" "}

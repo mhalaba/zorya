@@ -15,6 +15,7 @@ import type {
   AppTab,
   BalticSnapshot,
   BorderSnapshot,
+  CameraKind,
   EnvironmentSnapshot,
   FeedRevs,
   FusionState,
@@ -91,6 +92,7 @@ interface Settings {
   gnssOn: boolean;
   balticOn: boolean;
   camerasOn: boolean;
+  camKinds: Record<CameraKind, boolean>;
   borderOn: boolean;
   netOutages: NetOutagesSnapshot | null;
   gnss: GnssSnapshot | null;
@@ -218,6 +220,7 @@ interface Actions {
   setListPanel: (p: ListPanel) => void;
   focusOn: (bbox: [number, number, number, number]) => void;
   setOverlay: (k: OverlayKey, v: boolean) => void;
+  setCamKind: (k: CameraKind, v: boolean) => void;
   setLocalCat: (k: LocalCategory, v: boolean) => void;
   toggleWatchGmina: (g: { id: string; name: string }) => void;
   setUaLayer: (k: "uaMissilesOn" | "uaBombsOn" | "uaDronesOn", v: boolean) => void;
@@ -274,6 +277,7 @@ export const useStore = create<Store>()(
       gnssOn: true,
       balticOn: true,
       camerasOn: true,
+      camKinds: { city: true, weather: true, road: true },
       borderOn: true,
       netOutages: null,
       gnss: null,
@@ -487,6 +491,7 @@ export const useStore = create<Store>()(
         })),
       focusOn: (bbox) => set({ focus: { bbox, nonce: Date.now() } }),
       setOverlay: (k, v) => set({ [k]: v } as Pick<Store, typeof k>),
+      setCamKind: (k, v) => set((s) => ({ camKinds: { ...s.camKinds, [k]: v } })),
       toggleWatchGmina: (g) =>
         set((s) => ({
           watchGminy: s.watchGminy.some((x) => x.id === g.id)
@@ -552,6 +557,7 @@ export const useStore = create<Store>()(
         gnssOn: s.gnssOn,
         balticOn: s.balticOn,
         camerasOn: s.camerasOn,
+        camKinds: s.camKinds,
         borderOn: s.borderOn,
         localOn: s.localOn,
         localCats: s.localCats,
@@ -560,7 +566,12 @@ export const useStore = create<Store>()(
       // New settings added after a user's first visit must get their defaults, not undefined.
       merge: (persisted, current) => {
         const p = (persisted ?? {}) as Partial<Store>;
-        const out = { ...current, ...p, localCats: { ...current.localCats, ...(p.localCats ?? {}) } };
+        const out = {
+          ...current,
+          ...p,
+          localCats: { ...current.localCats, ...(p.localCats ?? {}) },
+          camKinds: { ...current.camKinds, ...(p.camKinds ?? {}) },
+        };
         // 10.2026: drones and KAB over Ukraine are on by default now (own tracker); older saved "off" values were
         // the previous default, not a choice. Applied once, then the user's toggles stick again.
         if (!(p as { uaDefaults2?: boolean }).uaDefaults2) Object.assign(out, { uaDronesOn: true, uaBombsOn: true, uaDefaults2: true });

@@ -7,7 +7,7 @@ import type { AreaRef, AreaStatus, EventItem, HorizonPayload, Level, Signal, Sou
 import { SOURCE_KIND } from "./model";
 import { fixtureParam } from "./nav";
 import { useStore } from "./store";
-import type { AdsbContext, FeedRevs, FusionState, HistoryBundle, StormContext } from "./types";
+import type { AdsbContext, FeedRevs, FusionState, HistoryBundle, SeismicContext, StormContext } from "./types";
 
 const eventsAll = (eventsFile as { events: EventItem[] }).events;
 const signalsAll = (signalsFile as { signals: Signal[] }).signals;
@@ -238,7 +238,7 @@ export async function postReport(body: {
   location: { lat: number; lon: number; rounded_m: 500 };
   note: string;
   area_id?: string;
-}): Promise<{ id: string; withdraw_until: string; storm_context?: StormContext; adsb_context?: AdsbContext; queued?: boolean }> {
+}): Promise<{ id: string; withdraw_until: string; storm_context?: StormContext; adsb_context?: AdsbContext; seismic_context?: SeismicContext; queued?: boolean }> {
   const base = root(useStore.getState().backendUrl || "");
   try {
     let pow: { challenge: string; nonce: string } | undefined;

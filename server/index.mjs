@@ -23,7 +23,7 @@ import { startOperators } from "./operators.mjs";
 import { correlateStormAt, hydroGaugeStats, startImgw } from "./imgw.mjs";
 import { pseSnapshot, startPse } from "./pse.mjs";
 import { balticSnapshot, startBaltic } from "./baltic.mjs";
-import { environmentSnapshot, startEnvironment } from "./environment.mjs";
+import { correlateLightningAt, correlateSeismicAt, environmentSnapshot, startEnvironment } from "./environment.mjs";
 import { borderSnapshot, correlateAdsbAt, queryShelters, startBorder } from "./border.mjs";
 import {
   clientIp,
@@ -247,7 +247,7 @@ app.get("/api/pse", (req, res) => {
 
 /** Baltic Sea navigational warnings & closed maritime zones (Urzędy Morskie / BHMW). */
 app.get("/api/baltic", (req, res) => {
-  sendCached(req, res, "baltic", balticSnapshot(), "public, max-age=120");
+  sendCached(req, res, "baltic", balticSnapshot(gnssSnapshot()), "public, max-age=120");
 });
 
 /** Calm environmental & CBRN verification: PAA radiation stations, NASA FIRMS thermal hotspots & IMGW river gauge summary. */
@@ -490,17 +490,23 @@ app.post("/api/reports", writeLimit, (req, res) => {
     }
     const storm =
       out.report.kind === "huk" || out.report.kind === "brak_pradu"
-        ? correlateStormAt(out.report.location.lat, out.report.location.lon, localStore)
+        ? correlateStormAt(out.report.location.lat, out.report.location.lon, localStore) ||
+          correlateLightningAt(out.report.location.lat, out.report.location.lon)
         : null;
     const adsb =
       out.report.kind === "huk" || out.report.kind === "dron_samolot"
         ? correlateAdsbAt(out.report.location.lat, out.report.location.lon, state)
+        : null;
+    const seismic =
+      out.report.kind === "huk"
+        ? correlateSeismicAt(out.report.location.lat, out.report.location.lon)
         : null;
     res.json({
       id: out.id,
       withdraw_until: out.withdraw_until,
       ...(storm ? { storm_context: storm } : {}),
       ...(adsb ? { adsb_context: adsb } : {}),
+      ...(seismic ? { seismic_context: seismic } : {}),
     });
   } catch (err) {
     res.status(400).json({ error: err.message || "report" });
@@ -617,7 +623,7 @@ function buildRevFrame() {
   const gnss = gnssSnapshot();
   const net = netOutagesSnapshot();
   const pse = pseSnapshot();
-  const bal = balticSnapshot();
+  const bal = balticSnapshot(gnss);
   const env = environmentSnapshot();
   const brd = currentBorderBody();
   const revs = {
@@ -627,9 +633,9 @@ function buildRevFrame() {
     gnss: `${gnss.daily?.fetched_at || ""}:${gnss.live?.updated_at || ""}:${gnss.features?.features?.length ?? 0}`,
     net: `${net.fetched_at || ""}:${net.items?.length ?? 0}`,
     pse: `${pse.fetched_at || ""}:${pse.status}`,
-    baltic: `${bal.fetched_at || ""}:${bal.items?.length ?? 0}`,
-    env: `${env.generated_at || ""}:${env.radiation?.anomaly_count ?? 0}:${env.fires?.items?.length ?? 0}`,
-    border: `${brd.metar?.fetched_at || ""}:${brd.cameras_blackout}:${brd.roads.length}`,
+    baltic: `${bal.fetched_at || ""}:${bal.items?.length ?? 0}:${bal.ais?.vessel_count ?? 0}:${bal.ais?.anomaly_count ?? 0}`,
+    env: `${env.generated_at || ""}:${env.radiation?.anomaly_count ?? 0}:${env.fires?.items?.length ?? 0}:${env.seismic?.count_24h ?? 0}:${env.air?.elevated_count ?? 0}`,
+    border: `${brd.metar?.fetched_at || ""}:${brd.cameras_blackout}:${brd.roads.length}:${brd.rail?.length ?? 0}`,
   };
   return JSON.stringify({ type: "rev", revs });
 }

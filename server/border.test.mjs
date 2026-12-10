@@ -7,7 +7,10 @@ import {
   CAMERAS_CATALOG,
   correlateAdsbAt,
   evaluateCameras,
+  extractTransportAlerts,
+  parseDatex2Xml,
   parseMetar,
+  probeCameraBatch,
   queryShelters,
 } from "./border.mjs";
 
@@ -160,4 +163,43 @@ test("CAMERAS_CATALOG has valid geometry/TERYT metadata and covers all 16 voivod
   assert.equal(krkAlarm.find((c) => c.id === "cam-wc-krakow-rynek").url, null);
   assert.equal(krkAlarm.find((c) => c.id === "cam-wc-zakopane-krupowki-street-poland").blackout, false);
   assert.ok(krkAlarm.find((c) => c.id === "cam-wc-zakopane-krupowki-street-poland").url?.startsWith("https://"));
+});
+
+test("parseDatex2Xml, extractTransportAlerts, seeded SOR shelters & probeCameraBatch work cleanly", async () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  const xml = `<d2LogicalModel>
+    <situationRecord id="kpd-a4-krk">
+      <validity><validityTimeSpecification><overallStartTime>2026-12-10T10:00:00Z</overallStartTime><overallEndTime>2026-12-10T18:00:00Z</overallEndTime></validityTimeSpecification></validity>
+      <groupOfLocations><locationForDisplay><latitude>50.015</latitude><longitude>19.995</longitude></locationForDisplay><roadNumber>A4</roadNumber></groupOfLocations>
+      <generalPublicComment><comment><values><value lang="pl">Zablokowana jezdnia w kierunku Rzeszowa</value></values></comment></generalPublicComment>
+    </situationRecord>
+  </d2LogicalModel>`;
+  const kpd = parseDatex2Xml(xml, now);
+  assert.equal(kpd.length, 1);
+  assert.match(kpd[0].title, /^A4.*malopolskie/);
+  assert.deepEqual(kpd[0].voivodeships, ["malopolskie"]);
+
+  const tr = extractTransportAlerts({
+    items: [
+      { id: "r1", title: "Wypadek na A4 w pobliżu Katowic", summary: "Zablokowana trasa, objazd", state: "active", voivodeships: ["slaskie"] },
+      { id: "t1", title: "Awaria sieci trakcyjnej PKP na szlaku Przemyśl–Rzeszów", summary: "Wstrzymany ruch pociągów", state: "active", voivodeships: ["podkarpackie"] },
+    ],
+  });
+  assert.equal(tr.roads.length, 1);
+  assert.equal(tr.rail.length, 1);
+
+  const katShelters = queryShelters(50.259, 19.021, 15);
+  assert.equal(katShelters.ready, true);
+  assert.ok(katShelters.total_loaded >= 70);
+  assert.ok(katShelters.items.some((s) => /Katowice/i.test(s.name)));
+
+  const dead = await probeCameraBatch(
+    [
+      { id: "ok-1", blackout: false, url: "https://webcamera.pl/" },
+      { id: "bad-404", blackout: false, url: "https://webcamera.pl/missing" },
+    ],
+    async (u) => ({ status: u.includes("missing") ? 404 : 200 })
+  );
+  assert.equal(dead.has("ok-1"), false);
+  assert.equal(dead.has("bad-404"), true);
 });

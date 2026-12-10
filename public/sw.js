@@ -1,5 +1,5 @@
 /* Zorya service worker — app shell, Polish/UA contour geometry, last live state, bounded tile LRU & Web Push */
-const CACHE = "zorya-v8";
+const CACHE = "zorya-v9";
 const TILE_CACHE = "zorya-tiles-v1";
 const MAX_TILES = 160;
 
@@ -111,7 +111,7 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
 
   if (url.pathname.startsWith("/api") || url.pathname.startsWith("/ws")) {
-    if (CACHED_API_PATHS.has(url.pathname)) {
+    if (CACHED_API_PATHS.has(url.pathname) || url.pathname.startsWith("/api/shelters")) {
       event.respondWith(
         fetch(event.request)
           .then((res) => {

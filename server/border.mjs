@@ -14,9 +14,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { gminaAt } from "./admin.mjs";
-import { safeHttpUrl } from "./security.mjs";
+import { assertSafeUpstreamUrl, safeHttpUrl } from "./security.mjs";
 import { STATE_DATA_DIR } from "./state-db.mjs";
-import { envFlag, fetchText } from "./util.mjs";
+import { envFlag, fetchText, stripHtml } from "./util.mjs";
 
 export const BORDER_ENABLED = envFlag("ZORYA_BORDER_ENABLED");
 const METAR_ENABLED = envFlag("ZORYA_METAR_ENABLED");
@@ -24,7 +24,10 @@ const METAR_URL =
   process.env.ZORYA_METAR_URL || "https://aviationweather.gov/api/data/metar?ids=EPRZ,EPLB,EPSY,EPGD&format=json";
 const WAIT_URL = String(process.env.ZORYA_BORDER_WAIT_URL || "").trim();
 const ROADS_URL = String(process.env.ZORYA_ROADS_URL || "").trim();
+const KPD_DATEX_URL = String(process.env.ZORYA_KPD_DATEX_URL || "").trim();
+const CAM_HEALTHCHECK = process.env.ZORYA_CAMERAS_HEALTHCHECK === "1";
 const EVERY_MS = 15 * 60_000;
+const HEALTHCHECK_EVERY_MS = 24 * 3_600_000;
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const r = Math.PI / 180;
@@ -38,6 +41,36 @@ function haversineKm(lat1, lon1, lat2, lon2) {
 
 const CATALOG_PATH = new URL("./cameras-catalog.json", import.meta.url);
 export const CAMERAS_CATALOG = JSON.parse(fs.readFileSync(CATALOG_PATH, "utf8"));
+const SHELTERS_SEED_PATH = new URL("./shelters-seed.json", import.meta.url);
+const SEED_SHELTERS = JSON.parse(fs.readFileSync(SHELTERS_SEED_PATH, "utf8"));
+let unreachableCams = new Set();
+
+/**
+ * Checks non-blacked-out camera links (SSRF-safe) in batches of 6 with 5s timeout,
+ * returning IDs whose URL fails with HTTP >= 404 or network error.
+ */
+export async function probeCameraBatch(cameras, fetchFn = fetch) {
+  const dead = new Set();
+  const list = (Array.isArray(cameras) ? cameras : []).filter((c) => !c.blackout && c.url);
+  for (let i = 0; i < list.length; i += 6) {
+    const chunk = list.slice(i, i + 6);
+    await Promise.all(
+      chunk.map(async (c) => {
+        try {
+          await assertSafeUpstreamUrl(c.url);
+          let res = await fetchFn(c.url, { method: "HEAD", redirect: "follow", signal: AbortSignal.timeout(5000) });
+          if (res.status === 405 || res.status === 403) {
+            res = await fetchFn(c.url, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(5000) });
+          }
+          if (res.status >= 404) dead.add(c.id);
+        } catch {
+          dead.add(c.id);
+        }
+      })
+    );
+  }
+  return dead;
+}
 
 function extraCamerasFromEnv() {
   const raw = String(process.env.ZORYA_CAMERAS_JSON || "").trim();
@@ -109,6 +142,7 @@ export function evaluateCameras(
       operator: c.operator,
       kind: c.kind,
       blackout,
+      unreachable: !blackout && unreachableCams.has(c.id),
       status: blackout ? "blackout" : safeSnap ? "snapshot" : "link",
       url: safeUrl,
       snapshot_url: safeSnap,
@@ -216,16 +250,63 @@ export function parseMetar(rows, now = Date.now()) {
     });
 }
 
-// ---- 5. Border road disruptions (from open local/RSO feed or optional mirror) ------------------------
+// ---- 5. Transport disruptions: GDDKiA KPD DATEX II XML + national roads & PKP PLK rail --------------
 
-const ROAD_RX =
-  /\b(?:s19|s61|s17|s12|a4|dk\s*12|dk\s*17|dk\s*19|dk\s*28|dk\s*63|dk\s*65|dk\s*68|dk\s*74|dk\s*2|droga\s+krajowa|przejści\p{L}*\s+graniczn|dorohusk|hrebenne|korczowa|medyka|terespol|kukuryki|zosin|bezledy)\b/iu;
+const ROAD_CORRIDOR_RX = /\b(?:A[12468]|S\d{1,2}|DK\d{1,2})\b/u;
+const ROAD_BORDER_RX =
+  /\b(?:przejści\p{L}*\s+graniczn|dorohusk|hrebenne|korczowa|medyka|terespol|kukuryki|zosin|bezledy)\b/iu;
+const DISRUPTION_RX = /zablokowan|zamknięt|wypadek|utrudnieni|objazd|kolizj|karambol|przejści\p{L}*\s+graniczn/iu;
+const RAIL_CORRIDOR_RX =
+  /\b(?:pkp|kolej\p{L}*|pociąg\p{L}*|pociag\p{L}*|torowisk\p{L}*|trakcj\p{L}*|szlak\p{L}*\s+kolej|intercity|polregio)\b/iu;
+const RAIL_DISRUPTION_RX =
+  /wstrzyman|zablokowan|awari|utrudnieni|opóźnieni|opoznieni|ewakuacj|wykolejeni|zerwan/iu;
 
-export function extractBorderRoads(localSnapshot) {
-  return (localSnapshot?.items || [])
-    .filter((it) => it && it.state !== "ended" && ROAD_RX.test(`${it.title} ${it.summary}`))
-    .slice(0, 20)
-    .map((it) => ({
+/** Parse GDDKiA KPD DATEX II v2/v3 `<situationRecord>` XML blocks into BorderRoadAlert items. */
+export function parseDatex2Xml(xmlText, now = Date.now()) {
+  const xml = String(xmlText || "");
+  if (!xml.includes("situationRecord")) return [];
+  const records = xml.match(/<situationRecord\b[\s\S]*?<\/situationRecord>/gi) || [];
+  const items = [];
+  for (const rec of records.slice(0, 60)) {
+    const idMatch = rec.match(/\bid="([^"]+)"/i);
+    const latMatch = rec.match(/<latitude>([0-9.-]+)<\/latitude>/i);
+    const lonMatch = rec.match(/<longitude>([0-9.-]+)<\/longitude>/i);
+    const startMatch = rec.match(/<(?:overallStartTime|validityStartTime)>([^<]+)<\//i);
+    const endMatch = rec.match(/<overallEndTime>([^<]+)<\//i);
+    const roadMatch = rec.match(/<roadNumber>([^<]+)<\/roadNumber>/i) || rec.match(/\b(A[12468]|S\d{1,2}|DK\d{1,2})\b/);
+    const commentMatches = [...rec.matchAll(/<value[^>]*>([^<]+)<\/value>/gi)].map((m) => stripHtml(m[1]).trim()).filter(Boolean);
+
+    const lat = Number(latMatch?.[1]);
+    const lon = Number(lonMatch?.[1]);
+    const g = Number.isFinite(lat) && Number.isFinite(lon) ? gminaAt(lat, lon) : null;
+    const road = roadMatch?.[1]?.trim() || "Droga krajowa";
+    const place = g ? `${g.name} (${g.woj})` : "";
+    const comment = commentMatches.find((c) => c.length > 6) || "Utrudnienia w ruchu drogowym";
+    const startTs = startMatch?.[1] ? Date.parse(startMatch[1]) : now;
+    const endTs = endMatch?.[1] ? Date.parse(endMatch[1]) : now + 6 * 3_600_000;
+    if (Number.isFinite(endTs) && endTs < now) continue;
+
+    items.push({
+      id: `kpd-${String(idMatch?.[1] || `${road}-${lat}-${lon}`).slice(0, 64)}`,
+      title: `${road}${place ? ` · ${place}` : ""} — KPD GDDKiA`,
+      summary: comment.slice(0, 260),
+      starts_at: Number.isFinite(startTs) ? new Date(startTs).toISOString() : new Date(now).toISOString(),
+      ends_at: Number.isFinite(endTs) ? new Date(endTs).toISOString() : new Date(now + 6 * 3_600_000).toISOString(),
+      url: "https://kpd.gddkia.gov.pl/",
+      voivodeships: g ? [g.woj] : [],
+    });
+  }
+  return items;
+}
+
+/** Extract both national road (A/S/DK + border) and PKP rail corridor disruptions from RSO/local feeds. */
+export function extractTransportAlerts(localSnapshot) {
+  const roads = [];
+  const rail = [];
+  for (const it of localSnapshot?.items || []) {
+    if (!it || it.state === "ended") continue;
+    const text = `${it.title || ""} ${it.summary || ""}`;
+    const mapped = {
       id: it.id,
       title: it.title,
       summary: it.summary,
@@ -233,31 +314,54 @@ export function extractBorderRoads(localSnapshot) {
       ends_at: it.ends_at,
       url: it.url,
       voivodeships: it.voivodeships,
-    }));
+    };
+    if (RAIL_CORRIDOR_RX.test(text) && RAIL_DISRUPTION_RX.test(text) && rail.length < 20) {
+      rail.push(mapped);
+    }
+    const isRoad = (ROAD_CORRIDOR_RX.test(text) && DISRUPTION_RX.test(text)) || ROAD_BORDER_RX.test(text);
+    if (isRoad && roads.length < 20) {
+      roads.push(mapped);
+    }
+  }
+  return { roads, rail };
 }
 
-// ---- 6. Public shelters / MDS lookup ($ZORYA_DATA_DIR/shelters.json) ---------------------------------
+export function extractBorderRoads(localSnapshot) {
+  return extractTransportAlerts(localSnapshot).roads;
+}
+
+// ---- 6. Public shelters / SOR / MDS lookup (seed + $ZORYA_DATA_DIR/shelters.json) --------------------
 
 let cachedShelters = null;
 function loadSheltersFromDisk() {
   if (cachedShelters) return cachedShelters;
+  const byId = new Map();
   const file = path.join(STATE_DATA_DIR, "shelters.json");
-  if (!fs.existsSync(file)) return [];
-  try {
-    const data = JSON.parse(fs.readFileSync(file, "utf8"));
-    const rows = Array.isArray(data) ? data : data?.items || [];
-    cachedShelters = rows.filter((r) => r && Number.isFinite(Number(r.lat)) && Number.isFinite(Number(r.lon)));
-    return cachedShelters;
-  } catch {
-    return [];
+  if (fs.existsSync(file)) {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, "utf8"));
+      const rows = Array.isArray(data) ? data : data?.items || [];
+      for (const r of rows) {
+        if (!r || !Number.isFinite(Number(r.lat)) || !Number.isFinite(Number(r.lon))) continue;
+        const id = String(r.id || `${r.lat},${r.lon}`);
+        byId.set(id, r);
+      }
+    } catch {
+      /* ignore corrupt custom shelters */
+    }
   }
+  for (const s of SEED_SHELTERS) {
+    if (!byId.has(s.id)) byId.set(s.id, s);
+  }
+  cachedShelters = [...byId.values()];
+  return cachedShelters;
 }
 
-export function queryShelters(lat, lon, radiusKm = 5, list = loadSheltersFromDisk()) {
+export function queryShelters(lat, lon, radiusKm = 20, list = loadSheltersFromDisk()) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
     return { ready: list.length > 0, total_loaded: list.length, items: [], official_url: "https://schrony.straz.gov.pl/" };
   }
-  const rad = Math.min(25, Math.max(0.5, Number(radiusKm) || 5));
+  const rad = Math.min(60, Math.max(0.5, Number(radiusKm) || 20));
   const hits = list
     .map((s) => ({
       id: String(s.id || `${s.lat},${s.lon}`),
@@ -320,7 +424,9 @@ export function correlateAdsbAt(lat, lon, fusionState) {
 let metarState = { ok: false, fetched_at: null, error: METAR_ENABLED ? "jeszcze nie pobrano" : "wyłączone", stations: [] };
 let waitOverrides = new Map();
 let extraRoads = [];
+let kpdRoads = [];
 let timer = null;
+let healthTimer = null;
 
 async function pollBorder() {
   const now = Date.now();
@@ -358,6 +464,14 @@ async function pollBorder() {
       /* keep previous */
     }
   }
+  if (KPD_DATEX_URL) {
+    try {
+      const xml = await fetchText(KPD_DATEX_URL, { timeout: 15_000 });
+      kpdRoads = parseDatex2Xml(xml, now).slice(0, 30);
+    } catch {
+      /* keep previous KPD items */
+    }
+  }
 }
 
 export function startBorder() {
@@ -365,6 +479,17 @@ export function startBorder() {
   void pollBorder();
   timer = setInterval(() => void pollBorder(), EVERY_MS);
   timer.unref?.();
+  if (CAM_HEALTHCHECK && !healthTimer) {
+    void probeCameraBatch(CAMERAS_CATALOG).then((dead) => {
+      unreachableCams = dead;
+    });
+    healthTimer = setInterval(() => {
+      void probeCameraBatch(CAMERAS_CATALOG).then((dead) => {
+        unreachableCams = dead;
+      });
+    }, HEALTHCHECK_EVERY_MS);
+    healthTimer.unref?.();
+  }
 }
 
 export function borderSnapshot(fusionState = null, localSnapshot = null) {
@@ -378,7 +503,8 @@ export function borderSnapshot(fusionState = null, localSnapshot = null) {
       url: "https://granica.gov.pl/",
     };
   });
-  const roads = [...extraRoads, ...extractBorderRoads(localSnapshot)].slice(0, 20);
+  const transport = extractTransportAlerts(localSnapshot);
+  const roads = [...kpdRoads, ...extraRoads, ...transport.roads].slice(0, 30);
   return {
     enabled: BORDER_ENABLED,
     generated_at: new Date().toISOString(),
@@ -388,6 +514,7 @@ export function borderSnapshot(fusionState = null, localSnapshot = null) {
     buffer_zones: BUFFER_ZONES,
     metar: metarState,
     roads,
+    rail: transport.rail,
     shelters_url: "https://schrony.straz.gov.pl/",
   };
 }

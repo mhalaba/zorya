@@ -30,6 +30,23 @@ function hatch(color: string) {
   return g.getImageData(0, 0, 16, 16);
 }
 
+/** 16-segment camera field-of-view sector cone for clicked public webcams. */
+function cameraFovFeature(lon: number, lat: number, azimuthDeg: number, radiusKm = 4.5, spreadDeg = 60): Feature {
+  const half = spreadDeg / 2;
+  const steps = 16;
+  const ring: [number, number][] = [[lon, lat]];
+  for (let i = 0; i <= steps; i++) {
+    const a = (azimuthDeg - half + (spreadDeg * i) / steps + 360) % 360;
+    ring.push(destPoint(lon, lat, radiusKm, a));
+  }
+  ring.push([lon, lat]);
+  return {
+    type: "Feature",
+    properties: {},
+    geometry: { type: "Polygon", coordinates: [ring] },
+  };
+}
+
 /** 20-minute forward heading uncertainty cone (sector polygon) so users can see at a glance where an object is heading. */
 function courseConePoly(lon: number, lat: number, uncKm: number, courseDeg: number, speedKmh: number | null): number[][][] {
   const v = speedKmh && speedKmh > 30 ? speedKmh : 185;
@@ -104,6 +121,7 @@ export function MapCanvas() {
   const balticOn = useStore((s) => s.balticOn);
   const border = useStore((s) => s.border);
   const camerasOn = useStore((s) => s.camerasOn);
+  const camKinds = useStore((s) => s.camKinds);
   const borderOn = useStore((s) => s.borderOn);
   const showCivAdsb = useStore((s) => s.showCivAdsb);
   const showMilAdsb = useStore((s) => s.showMilAdsb);
@@ -195,6 +213,7 @@ export function MapCanvas() {
       map.addSource("unc", { type: "geojson", data: emptyFc() });
       map.addSource("cones", { type: "geojson", data: emptyFc() });
       map.addSource("baltic", { type: "geojson", data: emptyFc() });
+      map.addSource("baltic-ais", { type: "geojson", data: emptyFc() });
       map.addSource("tracks", { type: "geojson", data: emptyFc() });
       map.addSource("track-hl", { type: "geojson", data: emptyFc() });
       map.addSource("mua", { type: "geojson", data: emptyFc() });
@@ -212,6 +231,7 @@ export function MapCanvas() {
       map.addSource("powiaty", { type: "geojson", data: emptyFc(), promoteId: "id" });
       map.addSource("gminy", { type: "geojson", data: emptyFc(), promoteId: "id" });
       map.addSource("search-pin", { type: "geojson", data: emptyFc() });
+      map.addSource("cam-fov", { type: "geojson", data: emptyFc() });
       map.addSource("cameras", {
         type: "geojson",
         data: emptyFc(),
@@ -581,6 +601,28 @@ export function MapCanvas() {
           "circle-stroke-width": 1.5,
         },
       });
+      map.addLayer({
+        id: "baltic-ais-pts",
+        type: "circle",
+        source: "baltic-ais",
+        layout: { visibility: initial.balticOn ? "visible" : "none" },
+        paint: {
+          "circle-radius": ["case", ["==", ["get", "anomaly"], true], 6.5, 4],
+          "circle-color": ["case", ["==", ["get", "anomaly"], true], "#F0A35A", "#38BDF8"],
+          "circle-stroke-color": ["case", ["==", ["get", "anomaly"], true], "#FF5A4E", "#070B12"],
+          "circle-stroke-width": ["case", ["==", ["get", "anomaly"], true], 2, 1],
+        },
+      });
+      map.on("click", "baltic-ais-pts", (e) => {
+        const p = e.features?.[0]?.properties;
+        if (!p) return;
+        const speed = p.sog_kn != null && p.sog_kn !== "" ? `${p.sog_kn} w.` : "—";
+        const anom = p.anomaly_note_pl ? `<div style="color:#F0A35A;font-weight:600;margin-top:4px">${esc(p.anomaly_note_pl)}</div>` : "";
+        popup
+          .setLngLat(e.lngLat)
+          .setHTML(`<b>${esc(p.name)}</b> <small>(MMSI ${esc(p.mmsi)})</small><br><small>Prędkość: ${esc(speed)} · Kurs: ${esc(p.cog_deg ?? "—")}°</small>${anom}`)
+          .addTo(map);
+      });
       for (const id of ["baltic-fill", "baltic-pts"]) {
         map.on("click", id, (e) => {
           const p = e.features?.[0]?.properties;
@@ -591,7 +633,7 @@ export function MapCanvas() {
             .addTo(map);
         });
       }
-      for (const id of ["net-pts", "gnss-fill", "gnss-live-fill", "baltic-fill", "baltic-pts"]) {
+      for (const id of ["net-pts", "gnss-fill", "gnss-live-fill", "baltic-fill", "baltic-pts", "baltic-ais-pts"]) {
         map.on("mouseenter", id, () => (map.getCanvas().style.cursor = "pointer"));
         map.on("mouseleave", id, () => (map.getCanvas().style.cursor = ""));
       }
@@ -857,6 +899,20 @@ export function MapCanvas() {
         },
       });
       map.addLayer({
+        id: "cam-fov-fill",
+        type: "fill",
+        source: "cam-fov",
+        layout: { visibility: initial.camerasOn ? "visible" : "none" },
+        paint: { "fill-color": "#F0A35A", "fill-opacity": 0.18 },
+      });
+      map.addLayer({
+        id: "cam-fov-line",
+        type: "line",
+        source: "cam-fov",
+        layout: { visibility: initial.camerasOn ? "visible" : "none" },
+        paint: { "line-color": "#F0A35A", "line-width": 1.5, "line-opacity": 0.75 },
+      });
+      map.addLayer({
         id: "cam-clusters",
         type: "circle",
         source: "cameras",
@@ -903,6 +959,13 @@ export function MapCanvas() {
         if (!p) return;
         const cam = (useStore.getState().border?.cameras ?? []).find((c) => c.id === p.id);
         if (!cam) return;
+        (map.getSource("cam-fov") as GeoJSONSource | undefined)?.setData({
+          type: "FeatureCollection",
+          features: [cameraFovFeature(cam.lon, cam.lat, cam.azimuth_deg)],
+        });
+        const warn = cam.unreachable
+          ? `<div style="color:#F0A35A;font-size:11px;margin:4px 0">Uwaga: ostatnia kontrola wskazała brak odpowiedzi źródła</div>`
+          : "";
         const body = cam.blackout
           ? `<div style="color:#f87171;font-weight:600;margin:4px 0">${esc(cam.note)}</div>`
           : cam.url
@@ -910,8 +973,11 @@ export function MapCanvas() {
             : "";
         popup
           .setLngLat([cam.lon, cam.lat])
-          .setHTML(`<b>${esc(cam.name)}</b><br><small>Kierunek: ${esc(cam.azimuth_deg)}° (${esc(cam.view_label)})<br>Operator: ${esc(cam.operator)}</small>${body}`)
+          .setHTML(`<b>${esc(cam.name)}</b><br><small>Kierunek: ${esc(cam.azimuth_deg)}° (${esc(cam.view_label)})<br>Operator: ${esc(cam.operator)}</small>${warn}${body}`)
           .addTo(map);
+        popup.once("close", () => {
+          (map.getSource("cam-fov") as GeoJSONSource | undefined)?.setData(emptyFc());
+        });
       });
       map.on("click", "border-crossings-pts", (e) => {
         const p = e.features?.[0]?.properties;
@@ -1576,7 +1642,7 @@ export function MapCanvas() {
     const vis = (on: boolean) => (on ? "visible" : "none");
     for (const l of ["net-ring", "net-pts", "net-label"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(netOn));
     for (const l of ["gnss-fill", "gnss-live", "gnss-live-fill", "gnss-spoof-line"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(gnssOn));
-    for (const l of ["baltic-fill", "baltic-line", "baltic-pts"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(balticOn));
+    for (const l of ["baltic-fill", "baltic-line", "baltic-pts", "baltic-ais-pts"]) if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(balticOn));
     const balticColors: Record<string, string> = {
       firing: "#FF5A4E",
       closure: "#F0783A",
@@ -1603,6 +1669,22 @@ export function MapCanvas() {
         })),
     };
     (map.getSource("baltic") as GeoJSONSource | undefined)?.setData(balticFc);
+    const aisFc: FeatureCollection = {
+      type: "FeatureCollection",
+      features: (baltic?.ais?.vessels ?? []).map((v) => ({
+        type: "Feature" as const,
+        properties: {
+          mmsi: v.mmsi,
+          name: v.name,
+          sog_kn: v.sog_kn,
+          cog_deg: v.cog_deg,
+          anomaly: v.anomaly,
+          anomaly_note_pl: v.anomaly_note_pl,
+        },
+        geometry: { type: "Point" as const, coordinates: [v.lon, v.lat] },
+      })),
+    };
+    (map.getSource("baltic-ais") as GeoJSONSource | undefined)?.setData(aisFc);
     const net: FeatureCollection = {
       type: "FeatureCollection",
       features: (netOutages?.items ?? []).map((it) => ({
@@ -1621,7 +1703,7 @@ export function MapCanvas() {
     const map = mapRef.current;
     if (!map || !ready.current) return;
     const vis = (on: boolean) => (on ? "visible" : "none");
-    for (const l of ["cam-clusters", "cam-count", "cam-icon"]) {
+    for (const l of ["cam-clusters", "cam-count", "cam-icon", "cam-fov-fill", "cam-fov-line"]) {
       if (map.getLayer(l)) map.setLayoutProperty(l, "visibility", vis(camerasOn));
     }
     for (const l of ["border-buffer-fill", "border-buffer-line", "border-crossings-pts"]) {
@@ -1629,11 +1711,13 @@ export function MapCanvas() {
     }
     const camFc: FeatureCollection = {
       type: "FeatureCollection",
-      features: (border?.cameras ?? []).map((c) => ({
-        type: "Feature" as const,
-        properties: { id: c.id, name: c.name, blackout: c.blackout },
-        geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] },
-      })),
+      features: (border?.cameras ?? [])
+        .filter((c) => camKinds?.[c.kind] !== false)
+        .map((c) => ({
+          type: "Feature" as const,
+          properties: { id: c.id, name: c.name, blackout: c.blackout },
+          geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] },
+        })),
     };
     const crossFc: FeatureCollection = {
       type: "FeatureCollection",
@@ -1648,7 +1732,7 @@ export function MapCanvas() {
     (map.getSource("border-buffer") as GeoJSONSource | undefined)?.setData(
       border?.buffer_zones ?? { type: "FeatureCollection", features: [] }
     );
-  }, [border, camerasOn, borderOn, mapReadyTick]);
+  }, [border, camerasOn, camKinds, borderOn, mapReadyTick]);
 
   // NOTAM areas + permanent areas.
   useEffect(() => {

@@ -38,7 +38,8 @@ API (nowe + zachowane):
 - `GET /api/local-alerts` — alerty lokalne (Tauron, PGE, Energa-Operator, Enea Operator, RSO, IMGW ostrzeżenia i wodowskazy na żywo), `GET /api/airspace` — AUP/UUP + DRA + NOTAM (Autorouter / FAA) + strefy stałe
 - `GET /api/ua-threats` — własny silnik OSINT UA + warstwa uzupełniająca MAPA.UA
 - `GET /api/gnss` — zakłócenia i podejrzenie spoofingu GPS na siatce H3 (`gpsjam.org` + `adsb.lol`/`adsb.fi`), `GET /api/net-outages` — awarie sieci (IODA / Cloudflare Radar)
-- `GET /api/pse` — bilans mocy Krajowego Systemu Elektroenergetycznego (PSE), `GET /api/baltic` — ostrzeżenia morskie dla Bałtyku (BHMW / Urzędy Morskie), `GET /api/environment` — sytuacja radiacyjna (PAA PMS) i anomalie termiczne (NASA FIRMS)
+- `GET /api/pse` — bilans mocy Krajowego Systemu Elektroenergetycznego (PSE), `GET /api/baltic` — ostrzeżenia morskie dla Bałtyku (BHMW / Urzędy Morskie) oraz opcjonalny monitoring AIS (`AISSTREAM_API_KEY` / `ZORYA_AIS_URL`), `GET /api/environment` — sytuacja radiacyjna (PAA PMS), jakość powietrza i smugi dymowe (`ZORYA_AIR_ENABLED`), sejsmika i wstrząsy górnicze EMSC/IGPAS (`ZORYA_SEISMIC_ENABLED`), burze/wyładowania oraz anomalie termiczne (NASA FIRMS)
+- `GET /api/border`, `GET /api/shelters` — 1 624 kamery cywilne z auto-OPSEC (`ZORYA_CAMERAS_HEALTHCHECK=1`), transport drogowy/kolejowy (`ZORYA_KPD_DATEX_URL`, PKP PLK), przejścia graniczne, METAR oraz baza 72+ punktów SOR/MDS
 - `GET /api/metrics` — metryki operacyjne i strażnik degradacji źródeł (tylko LAN, chronione przed DNS Rebinding)
 
 Testy serwera: `npm test` (parsery RSO/NOTAM, walidacja, limity; bez sieci).

@@ -456,12 +456,33 @@ export interface BalticItem {
   voivodeships: string[];
 }
 
+export interface BalticAisVessel {
+  mmsi: string;
+  name: string;
+  ship_type: string;
+  lat: number;
+  lon: number;
+  sog_kn: number | null;
+  cog_deg: number | null;
+  updated_at: string;
+  anomaly: boolean;
+  anomaly_note_pl: string | null;
+}
+
 export interface BalticSnapshot {
   enabled: boolean;
   ok: boolean;
   fetched_at: string | null;
   error: string | null;
   items: BalticItem[];
+  ais?: {
+    configured: boolean;
+    ok: boolean;
+    vessel_count: number;
+    anomaly_count: number;
+    vessels: BalticAisVessel[];
+    anomalies: BalticAisVessel[];
+  };
 }
 
 export interface RadiationStation {
@@ -488,6 +509,52 @@ export interface ThermalFireCluster {
   gmina: string | null;
   place_name: string;
   voivodeship: string | null;
+  wind_kmh?: number;
+  downwind_deg?: number;
+  plume_note_pl?: string;
+}
+
+export interface AirStation {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  gios_id: number | null;
+  voivodeship: string | null;
+  pm2_5: number | null;
+  pm10: number | null;
+  so2: number | null;
+  no2: number | null;
+  aqi: number | null;
+  level: "normal" | "elevated" | "alert";
+  wind_kmh: number | null;
+  wind_deg: number | null;
+  downwind_deg: number | null;
+  plume_note_pl: string | null;
+}
+
+export interface SeismicEvent {
+  id: string;
+  lat: number;
+  lon: number;
+  mag: number;
+  depth_km: number | null;
+  time: string;
+  auth: string;
+  kind: "mining_or_local" | "tectonic";
+  place_name: string;
+  powiat: string | null;
+  voivodeship: string | null;
+}
+
+export interface SeismicContext {
+  active: boolean;
+  mag: number;
+  place_name: string;
+  closest_km: number;
+  minutes_ago: number;
+  auth: string;
+  note_pl: string;
 }
 
 export interface EnvironmentSnapshot {
@@ -512,6 +579,37 @@ export interface EnvironmentSnapshot {
     ok: boolean;
     items: ThermalFireCluster[];
     error: string | null;
+  };
+  air?: {
+    enabled: boolean;
+    ok: boolean;
+    fetched_at?: string | null;
+    status: "normal" | "elevated" | "alert";
+    label_pl: string;
+    station_count: number;
+    elevated_count: number;
+    max_aqi: number | null;
+    max_pm25: number | null;
+    stations: AirStation[];
+    error?: string | null;
+  };
+  seismic?: {
+    enabled: boolean;
+    ok: boolean;
+    fetched_at?: string | null;
+    status: "normal" | "elevated";
+    count_24h: number;
+    max_mag: number | null;
+    label_pl: string;
+    items: SeismicEvent[];
+    error?: string | null;
+  };
+  lightning?: {
+    enabled: boolean;
+    ok: boolean;
+    fetched_at?: string | null;
+    active_cells: number;
+    cells: { id: string; name: string; lat: number; lon: number; weather_code: number | null; cape: number | null; thunderstorm: boolean }[];
   };
   hydro_gauges?: {
     total_gauges: number;
@@ -538,6 +636,8 @@ export interface AdsbContext {
   note_pl: string;
 }
 
+export type CameraKind = "city" | "road" | "weather";
+
 export interface BorderCamera {
   id: string;
   name: string;
@@ -548,12 +648,31 @@ export interface BorderCamera {
   azimuth_deg: number;
   view_label: string;
   operator: string;
-  kind: "city" | "road" | "weather";
+  kind: CameraKind;
   blackout: boolean;
+  unreachable?: boolean;
   status: "blackout" | "snapshot" | "link";
   url: string | null;
   snapshot_url: string | null;
   note: string;
+}
+
+export interface ShelterItem {
+  id: string;
+  name: string;
+  kind: string;
+  address: string;
+  capacity: number | null;
+  lat: number;
+  lon: number;
+  dist_km: number;
+}
+
+export interface SheltersResponse {
+  ready: boolean;
+  total_loaded: number;
+  items: ShelterItem[];
+  official_url: string;
 }
 
 export interface BorderCrossing {
@@ -609,6 +728,7 @@ export interface BorderSnapshot {
     stations: MetarStation[];
   };
   roads: BorderRoadAlert[];
+  rail?: BorderRoadAlert[];
   shelters_url: string;
 }
 
