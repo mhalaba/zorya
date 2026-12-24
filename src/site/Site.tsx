@@ -80,7 +80,6 @@ export function SiteFooter({ status, lang = "pl" }: { status?: StatusPayload | n
         <a href="/jak-dziala">Jak działa</a>
         <a href="/zrodla">Źródła danych i licencje</a>
         <a href="/prywatnosc">Polityka prywatności</a>
-        <a href="https://github.com/mhalaba/zorya">Kod źródłowy</a>
         <a href="/kontakt">Kontakt</a>
         <a href="mailto:m@zorya.website">m@zorya.website</a>
       </div>
@@ -372,9 +371,6 @@ export function ContactPage() {
         E-mail: <a href={`mailto:${s("pages.contact_email")}`}>{s("pages.contact_email")}</a>
       </p>
       <p>
-        <a href="https://github.com/mhalaba/zorya">{s("settings.source_code")}</a>
-      </p>
-      <p>
         {s("pages.foundation_line")}. {s("pages.foundation_krs")}
       </p>
     </SitePage>
@@ -387,9 +383,8 @@ function renderInline(text: string): ReactNode[] {
     if (!chunk) return;
     const bold = chunk.startsWith("**") && chunk.endsWith("**");
     const body = bold ? chunk.slice(2, -2) : chunk;
-    const parts = body.split(/(m@zorya\.website|github\.com\/mhalaba\/zorya)/g).map((part, j) => {
+    const parts = body.split(/(m@zorya\.website)/g).map((part, j) => {
       if (part === "m@zorya.website") return <a key={j} href="mailto:m@zorya.website">{part}</a>;
-      if (part === "github.com/mhalaba/zorya") return <a key={j} href="https://github.com/mhalaba/zorya">{part}</a>;
       return part;
     });
     out.push(bold ? <b key={i}>{parts}</b> : <span key={i}>{parts}</span>);

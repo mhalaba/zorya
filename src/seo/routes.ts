@@ -100,7 +100,7 @@ export const ROUTES: SeoRoute[] = [
     file: "kontakt",
     lang: "pl",
     title: "Kontakt — Zorya",
-    description: "Kontakt z autorem mapy zagrożeń z powietrza Zorya: m@zorya.website. Kod źródłowy na GitHubie.",
+    description: "Kontakt z projektem Zorya: m@zorya.website.",
     sitemap: { changefreq: "yearly", priority: 0.3 },
     kind: "page",
   },
@@ -135,15 +135,14 @@ export function routeFor(path: string): SeoRoute | null {
   return ROUTES.find((r) => r.path === p) ?? null;
 }
 
-// Zorya is Matthew Halaba's personal project: he is the author and publisher in the structured data.
+// Fundacja Terra Incognita is the author and publisher in the structured data.
 const PUBLISHER = {
-  "@type": "Person",
+  "@type": "Organization",
   "@id": `${SITE}/#publisher`,
-  name: "Matthew Halaba",
+  name: "Fundacja Terra Incognita",
   url: SITE,
   email: "m@zorya.website",
   contactPoint: { "@type": "ContactPoint", email: "m@zorya.website", contactType: "customer support", availableLanguage: ["pl", "en"] },
-  sameAs: ["https://github.com/mhalaba/zorya"],
 };
 
 /** JSON-LD graph for one route. */

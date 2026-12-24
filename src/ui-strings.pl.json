@@ -143,7 +143,6 @@
     "unofficial": "To nie jest oficjalny system ostrzegania. Nie zastępuje syren, Alertu RCB ani RSO.",
     "foundation_line": "Projekt Fundacji Terra Incognita",
     "foundation_krs": "Wpis do KRS w toku.",
-    "code_url": "https://github.com/mhalaba/zorya",
     "privacy_fields": "Urządzenie wysyła: identyfikatory subskrybowanych obszarów, token powiadomień, zgłoszenia (miejsce zaokrąglone do 500 m, media bez EXIF)."
   },
   "states": {
