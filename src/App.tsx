@@ -7,6 +7,7 @@ import { useStore } from "./store";
 import { syncHead } from "./seo/head";
 
 // The map (MapLibre, ~1 MB) loads only on /app: the public pages stay light.
+const Operator = lazy(() => import("./app/Operator").then((m) => ({ default: m.Operator })));
 const AppShell = lazy(() => import("./app/AppShell").then((m) => ({ default: m.AppShell })));
 
 export function App() {
@@ -48,6 +49,10 @@ export function App() {
       <ThemeSync />
       {path === "/" || path === "" || path === "/index.html" ? (
         <Landing />
+      ) : path.startsWith("/app/operator") ? (
+        <Suspense fallback={null}>
+          <Operator />
+        </Suspense>
       ) : path.startsWith("/app") ? (
         <Suspense fallback={<div className="app-root map-view" />}>
           <AppShell />

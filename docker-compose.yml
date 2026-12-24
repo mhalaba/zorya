@@ -44,6 +44,10 @@ services:
       NASA_FIRMS_KEY: ${NASA_FIRMS_KEY:-}
       ZORYA_LOCAL_FEEDS: ${ZORYA_LOCAL_FEEDS:-}
       ZORYA_ARCHIVE_TOKEN: ${ZORYA_ARCHIVE_TOKEN:-}
+      # Outage alerts for the operator (/app/operator). Off until the key is set: openssl rand -hex 24
+      ZORYA_OPS_KEY: ${ZORYA_OPS_KEY:-}
+      ZORYA_PUBLIC_URL: ${ZORYA_PUBLIC_URL:-https://zorya.website}
+      ZORYA_HEARTBEAT_URL: ${ZORYA_HEARTBEAT_URL:-}
       ZORYA_REQUIRE_ARCHIVE_TOKEN: ${ZORYA_REQUIRE_ARCHIVE_TOKEN:-0}
     volumes:
       - ./data:/app/data

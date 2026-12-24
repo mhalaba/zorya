@@ -36,6 +36,7 @@ import {
   verifyPowSolution,
 } from "./security.mjs";
 import { search } from "./search.mjs";
+import { OPS_ENABLED, opsAllowed, opsStatus, opsSubscribe, opsTest, opsUnsubscribe, startOps } from "./ops.mjs";
 import { contextSnapshot, startContext } from "./context.mjs";
 import { starlinkTime } from "./starlinktime.mjs";
 import { starlinkDish } from "./starlinkdish.mjs";
@@ -518,6 +519,28 @@ app.delete("/api/reports/:id", writeLimit, (req, res) => {
   res.status(ok ? 200 : 404).json({ ok });
 });
 
+/**
+ * Operator panel (/app/operator): source health and outage alerts, only with ZORYA_OPS_KEY. All POST, so neither a CDN
+ * nor a browser ever stores the answers; without a key on the server the routes do not exist.
+ */
+const opsLimit = rateLimit({ windowMs: 10 * 60_000, max: 60, name: "operator" });
+app.post("/api/ops/:action", opsLimit, async (req, res, next) => {
+  if (!OPS_ENABLED) return next();
+  res.removeHeader("Access-Control-Allow-Origin");
+  res.setHeader("Cache-Control", "no-store");
+  if (!opsAllowed(req)) return res.status(401).json({ error: "zły klucz operatora" });
+  const endpoint = String(req.body?.endpoint || "");
+  try {
+    if (req.params.action === "subscribe") opsSubscribe(req.body?.subscription);
+    else if (req.params.action === "unsubscribe") opsUnsubscribe(endpoint);
+    else if (req.params.action === "test") await opsTest(endpoint);
+    else if (req.params.action !== "status") return next();
+    res.json(opsStatus(req.body?.subscription?.endpoint || endpoint));
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || "błąd").slice(0, 120) });
+  }
+});
+
 app.use("/api", (_req, res) => res.status(404).json({ error: "brak" }));
 
 if (isProd) {
@@ -722,7 +745,7 @@ async function cycle() {
       watchdog.record(src.id, {
         name: src.name || src.id,
         ok: !!src.ok && src.diode !== "dead",
-        records: src.count ?? (src.ok ? 1 : 0),
+        records: src.id === "adsb" ? src.records : src.ok ? 1 : 0,
         error: src.message || null,
         latencyMs: now - t0,
         expectNonEmpty: src.id === "adsb",
@@ -780,6 +803,24 @@ server.listen(PORT, HOST, () => {
   startEnvironment();
   startBorder();
   startContext();
+  startOps({
+    port: PORT,
+    dataDir: process.env.ZORYA_DATA_DIR || path.join(root, "server"),
+    collect: () => ({
+      state,
+      tracker: trackerHealth(),
+      local: localStore.snapshot(),
+      notam: notamSnapshot(),
+      zones: airspaceSnapshot(),
+      net: netOutagesSnapshot(),
+      gnss: gnssSnapshot(),
+      pse: pseSnapshot(),
+      baltic: balticSnapshot(),
+      env: environmentSnapshot(),
+      metar: currentBorderBody().metar,
+      context: contextSnapshot(),
+    }),
+  });
 });
 
 function shutdown() {

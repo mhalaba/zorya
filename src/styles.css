@@ -2104,3 +2104,19 @@ footer.site-foot .support a { color: inherit; text-decoration: underline; text-u
 .z-compass-bar .c3 { background: #d7363c; }
 .z-res-tile a { overflow-wrap: anywhere; }
 @media (max-width: 360px) { .sm-chip span { display: none; } }
+
+/* ---- Panel operatora ---- */
+.op-form { display: grid; gap: 12px; max-width: 420px; }
+.op-form input { width: 100%; min-height: 44px; padding: 8px 12px; font: inherit; font-size: 16px; color: var(--z-text); background: var(--z-bg-raised); border: 1px solid var(--z-line-strong); }
+.op-form .z-btn { justify-self: start; }
+.op-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+.page .op-msg { padding: 10px 12px; border-left: 3px solid var(--z-status-obserwacja); background: var(--z-surface-2); color: var(--z-text); }
+.op-list { list-style: none; margin: 16px 0; padding: 0; }
+.op-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 9px 0 9px 12px; border-left: 3px solid #2f9e5b; border-bottom: 1px solid var(--z-line); font-size: 15px; line-height: 22px; }
+.op-list li.bad { border-left-color: var(--z-status-alarm); }
+.op-name { font-weight: 600; overflow-wrap: anywhere; }
+.op-state { color: var(--z-text-2); font-size: 14px; text-align: right; }
+.op-list .bad .op-state { color: var(--z-status-alarm); }
+.op-err { grid-column: 1 / -1; font-size: 13px; line-height: 18px; color: var(--z-text-2); overflow-wrap: anywhere; }
+.op-crit { margin-left: 8px; padding: 1px 6px; border: 1px solid var(--z-line-strong); font-size: 11px; font-weight: 500; color: var(--z-text-2); }
+@media (max-width: 480px) { .op-list li { grid-template-columns: minmax(0, 1fr); } .op-state { text-align: left; } }

@@ -337,6 +337,9 @@ export function StatusPage() {
           </div>
         ))}
       </div>
+      <p>
+        <a href="/app/operator">Panel operatora</a>
+      </p>
     </SitePage>
   );
 }

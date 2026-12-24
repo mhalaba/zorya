@@ -144,6 +144,25 @@ Do `/api/local-alerts` trafiają tylko wyłączenia trwające lub zaczynające s
 
 **Ostrzeżenia IMGW-PIB.** Co 10 min z publicznego API `danepubliczne.imgw.pl/api/data/warningsmeteo` i `…/warningshydro`: ostrzeżenia meteorologiczne (zjawisko, stopień 1–3, prawdopodobieństwo, okno, powiaty TERYT → województwa) i hydrologiczne (wezbrania 1–3, susza hydrologiczna „do odwołania”, zlewnie → województwa). Kategorie „pogoda” i „hydro” w warstwie lokalnej, link do meteo.imgw.pl / hydro.imgw.pl. **Tylko informacyjnie**: nie zmieniają poziomu województw, nie wchodzą do alertu RCB/RSO ani do powiadomień (również bota SimpleX). Repostów IMGW z RSO parser nie bierze, więc nie ma duplikatów. `ZORYA_IMGW_ENABLED=0` wyłącza.
 
+## Alarmy o awariach dla operatora
+
+Zorya powiadamia właściciela (nie użytkowników), gdy źródło albo sam serwis przestaje działać. Kod: `server/ops.mjs`, panel: `/app/operator`.
+
+1. Wygeneruj klucz (co najmniej 16 znaków), wpisz go do `.env` jako `ZORYA_OPS_KEY=…` i uruchom `docker compose up -d --build`:
+
+   ```bash
+   openssl rand -hex 24
+   ```
+
+2. Na telefonie otwórz `https://zorya.website/app/operator`, wklej klucz, dotknij „Powiadamiaj mnie o awariach” i wyślij próbny alarm. iPhone: najpierw dodaj Zoryę do ekranu początkowego i wejdź przez Status → Panel operatora.
+
+Zasady: ważne elementy (NEPTUN, RSO/RCB, silnik Ukraina, silnik oceny, odpowiedzi API) alarmują po 15 min o każdej porze. Pozostałe po co najmniej 30 min, zależnie od tego, jak często są odpytywane, i nie w nocy (`ZORYA_OPS_QUIET`, domyślnie `22:00-07:00`, `0` wyłącza ciszę). Jeden alarm na awarię i jeden cichy komunikat po 10 min poprawnej pracy, także po restarcie serwera. Wykrywane są też awarie „ciche”: 0 samolotów nad Polską, 0 zdarzeń z Telegrama w ciągu doby, odpowiedź API ze starą datą.
+
+- `ZORYA_PUBLIC_URL` (w compose: `https://zorya.website`) — sprawdza co 5 min, czy strona odpowiada z internetu i ma świeże dane.
+- `ZORYA_HEARTBEAT_URL` — opcjonalny adres usługi typu „dead man's switch”, odpytywany co 5 min, dopóki silnik działa. Bez tego nikt nie powiadomi o wyłączeniu całego serwera.
+
+Bez `ZORYA_OPS_KEY` panel i alarmy są wyłączone. Urządzenia i trwające awarie: `data/ops.json`.
+
 ## Kontekst: pogoda kosmiczna i cyberbezpieczeństwo
 
 `server/context.mjs`, `GET /api/context`. Tylko informacyjnie: nie zmienia poziomu województw ani powiadomień.
