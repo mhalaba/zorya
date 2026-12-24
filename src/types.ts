@@ -440,6 +440,32 @@ export interface PseSnapshot {
   url: string;
   fetched_at: string | null;
   error: string | null;
+  /** PSE "Energetyczny Kompas": 0 use, 1 normal, 2 save, 3 mandatory limits. */
+  compass?: { now: number | null; label_pl: string | null; hours: { at: string; level: number }[] } | null;
+}
+
+/** Space weather and CERT Polska posts (server/context.mjs). Informational only. */
+export interface ContextSnapshot {
+  space: {
+    enabled: boolean;
+    ok: boolean;
+    url: string;
+    fetched_at: string | null;
+    error: string | null;
+    status?: "normal" | "elevated" | "alert";
+    kp?: number;
+    g?: number;
+    label_pl?: string;
+    note_pl?: string;
+  };
+  cyber: {
+    enabled: boolean;
+    ok: boolean;
+    url: string;
+    fetched_at: string | null;
+    error: string | null;
+    items: { id: string; title: string; url: string; at: string }[];
+  };
 }
 
 export interface BalticItem {
@@ -733,5 +759,4 @@ export interface BorderSnapshot {
 }
 
 export type FeedRevs = Record<string, string>;
-export type AppTab = "mapa" | "gmina" | "zglos";
 export type LayerPreset = "air" | "local" | "aviation";

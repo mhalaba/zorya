@@ -98,6 +98,7 @@ export function MapCanvas() {
   const objTrack = useStore((s) => s.objTrack);
   const uaThreats = useStore((s) => s.uaThreats);
   const uaAreaReady = useUaAreaReady();
+  const [, crash] = useState(null);
   const [mapReadyTick, setMapReadyTick] = useState(0);
   const [adminTick, setAdminTick] = useState(0);
   const adminRef = useRef<AdminLayers | null>(null);
@@ -161,6 +162,10 @@ export function MapCanvas() {
       });
     } catch (err) {
       console.error("Zorya map init", err);
+      // Thrown during render, so MapErrorBoundary switches to the text mode instead of leaving a black screen.
+      crash(() => {
+        throw err instanceof Error ? err : new Error("WebGL niedostępny");
+      });
       return;
     }
     mapRef.current = map;
@@ -187,9 +192,9 @@ export function MapCanvas() {
       map.once("remove", () => ro.disconnect());
     }
     for (const ms of [300, 1500]) setTimeout(() => map.resize(), ms);
-    map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    map.addControl(new FitAllControl(), "top-right");
+    // Map licences are always visible in MapFooter, so the built-in attribution box is not added.
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right");
+    map.addControl(new FitAllControl(), "bottom-right");
 
     map.on("load", () => {
       // Settings may have been restored from storage (or changed) before the style loaded; the
@@ -1861,7 +1866,7 @@ export function MapCanvas() {
       {
         padding: phone
           ? { top: 70, left: 24, right: 24, bottom: Math.round(window.innerHeight * 0.6) }
-          : { top: 70, left: 420, right: 60, bottom: 40 },
+          : { top: 70, left: Math.min(420, Math.round(window.innerWidth * 0.5)), right: 60, bottom: 40 },
         maxZoom: 10,
         duration: prefersReducedMotion() ? 0 : 700,
       }

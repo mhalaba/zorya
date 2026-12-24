@@ -37,6 +37,22 @@ export function withQuery(path: string): string {
   return path.includes("?") ? `${path}&${q.slice(1)}` : `${path}${q}`;
 }
 
+export type AppView = "mapa" | "gmina" | "zglos";
+const VIEW_PATH: Record<AppView, string> = { mapa: "/app/mapa", gmina: "/app/moja-gmina", zglos: "/app/zglos" };
+
+/** The URL decides which app view is open, so links, buttons and the browser's Back all agree. */
+export function viewOf(path: string): AppView {
+  if (path.startsWith("/app/moja-gmina") || path.startsWith("/app/horyzont")) return "gmina";
+  if (path.startsWith("/app/zglos")) return "zglos";
+  return "mapa";
+}
+
+export function goView(view: AppView) {
+  if (viewOf(location.pathname) === view) return;
+  const fx = fixtureParam();
+  navigate(VIEW_PATH[view] + (fx === null ? "" : `?fixture=${encodeURIComponent(fx)}`));
+}
+
 export function go(path: string, replace = false) {
   navigate(withQuery(path), replace);
 }

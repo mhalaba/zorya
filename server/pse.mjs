@@ -2,6 +2,8 @@
  * National power grid status from PSE S.A. (Polskie Sieci Elektroenergetyczne — Krajowy System Elektroenergetyczny)
  * via the open OData JSON API at https://api.raporty.pse.pl/api/his-wlk-cal (no API key required).
  *
+ * `pdgsz` (Energetyczny Kompas) adds PSE's hourly advice for today and tomorrow: when to use power and when to save it.
+ *
  * Provides national context next to local DSO outages: current 15-min demand (MW), domestic generation (MW),
  * wind + PV share, cross-border exchange balance, and calm system status ("normal" | "elevated" | "strained").
  */
@@ -71,6 +73,25 @@ export function parsePseSnapshot(payload, now = Date.now()) {
   };
 }
 
+/** PSE's own wording for `usage_fcst` 0–3. */
+export const COMPASS_PL = ["zalecane użytkowanie", "normalne użytkowanie", "zalecane oszczędzanie", "wymagane ograniczanie"];
+
+/** `pdgsz` rows → hourly slots from the current hour on. Only `is_active` rows count: the API also returns every older revision. */
+export function parseCompass(payload, now = Date.now()) {
+  const slots = new Map();
+  for (const r of Array.isArray(payload?.value) ? payload.value : []) {
+    const at = Date.parse(`${String(r?.dtime_utc || "").replace(" ", "T")}Z`);
+    const level = r?.usage_fcst == null ? NaN : Number(r.usage_fcst);
+    if (r?.is_active !== true || !Number.isFinite(at) || !(level in COMPASS_PL)) continue;
+    if (at + 3600_000 <= now) continue;
+    slots.set(at, level);
+  }
+  const hours = [...slots].sort((a, b) => a[0] - b[0]).map(([at, level]) => ({ at: new Date(at).toISOString(), level }));
+  if (!hours.length) return null;
+  const running = Date.parse(hours[0].at) <= now ? hours[0] : null;
+  return { now: running ? running.level : null, label_pl: running ? COMPASS_PL[running.level] : null, hours };
+}
+
 let snap = {
   ok: false,
   enabled: PSE_ENABLED,
@@ -108,11 +129,26 @@ async function pollPse() {
       lastErr = err;
     }
   }
+  // The compass is an extra: when it fails, the balance above is still shown.
+  let compass = null;
+  try {
+    const days = [ymdWarsaw(now), ymdWarsaw(now + 24 * 3600_000)];
+    const rows = [];
+    for (const d of days) {
+      const filter = encodeURIComponent(`business_date eq '${d}' and is_active eq true`);
+      const text = await fetchText(`${BASE}/pdgsz?$filter=${filter}`, { timeout: 20_000, headers: { Accept: "application/json" } });
+      rows.push(...(JSON.parse(text).value || []));
+    }
+    compass = parseCompass({ value: rows }, now);
+  } catch {
+    compass = null;
+  }
   if (parsed) {
-    snap = parsed;
+    snap = { ...parsed, compass };
   } else {
     snap = {
       ...snap,
+      compass,
       ok: false,
       fetched_at: new Date(now).toISOString(),
       error: String(lastErr?.message || "brak aktualnych rekordów PSE").slice(0, 120),

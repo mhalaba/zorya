@@ -198,7 +198,8 @@ test("parseDatex2Xml, extractTransportAlerts, seeded SOR shelters & probeCameraB
       { id: "ok-1", blackout: false, url: "https://webcamera.pl/" },
       { id: "bad-404", blackout: false, url: "https://webcamera.pl/missing" },
     ],
-    async (u) => ({ status: u.includes("missing") ? 404 : 200 })
+    async (u) => ({ status: u.includes("missing") ? 404 : 200 }),
+    { lookup: async () => [{ address: "93.184.216.34", family: 4 }] }
   );
   assert.equal(dead.has("ok-1"), false);
   assert.equal(dead.has("bad-404"), true);

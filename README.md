@@ -40,6 +40,7 @@ API (nowe + zachowane):
 - `GET /api/gnss` — zakłócenia i podejrzenie spoofingu GPS na siatce H3 (`gpsjam.org` + `adsb.lol`/`adsb.fi`), `GET /api/net-outages` — awarie sieci (IODA / Cloudflare Radar)
 - `GET /api/pse` — bilans mocy Krajowego Systemu Elektroenergetycznego (PSE), `GET /api/baltic` — ostrzeżenia morskie dla Bałtyku (BHMW / Urzędy Morskie) oraz opcjonalny monitoring AIS (`AISSTREAM_API_KEY` / `ZORYA_AIS_URL`), `GET /api/environment` — sytuacja radiacyjna (PAA PMS), jakość powietrza i smugi dymowe (`ZORYA_AIR_ENABLED`), sejsmika i wstrząsy górnicze EMSC/IGPAS (`ZORYA_SEISMIC_ENABLED`), burze/wyładowania oraz anomalie termiczne (NASA FIRMS)
 - `GET /api/border`, `GET /api/shelters` — 1 624 kamery cywilne z auto-OPSEC (`ZORYA_CAMERAS_HEALTHCHECK=1`), transport drogowy/kolejowy (`ZORYA_KPD_DATEX_URL`, PKP PLK), przejścia graniczne, METAR oraz baza 72+ punktów SOR/MDS
+- `GET /api/context` — pogoda kosmiczna (NOAA SWPC, indeks Kp i skala G) i wpisy CERT Polska; tylko kontekst, 0 pkt
 - `GET /api/metrics` — metryki operacyjne i strażnik degradacji źródeł (tylko LAN, chronione przed DNS Rebinding)
 
 Testy serwera: `npm test` (parsery RSO/NOTAM, walidacja, limity; bez sieci).
@@ -137,11 +138,24 @@ Kanały z kategorią mają skrócony opis (300 znaków) i tylko wpisy zaczynają
 - Energa-Operator — oficjalne kanały RSS `rss.energa-operator.pl/rss/wylaczenia_{biezace,planowane}?id=2,3,4,5,6,8` (oddziały Gdańsk, Kalisz, Koszalin, Olsztyn, Płock, Toruń), co 20 min; dopasowanie gmin do kodów TERYT PRG. `ZORYA_ENERGA_ENABLED=0` wyłącza.
 - Enea Operator — `wylaczenia.operator.enea.pl` (aktywne rejony wyłączeń w zachodniej i północno-zachodniej Polsce), co 30 min. `ZORYA_ENEA_ENABLED=0` wyłącza.
 - Stoen Operator (Warszawa) — opcjonalny strumień `ZORYA_STOEN_URL` + bieżące komunikaty RSO dla m.st. Warszawy.
-- PSE (KSE) — bilans zapotrzebowania, generacji i OZE z oficjalnego API `api.raporty.pse.pl/api/his-wlk-cal`, co 15 min (`GET /api/pse`). `ZORYA_PSE_ENABLED=0` wyłącza.
+- PSE (KSE) — bilans zapotrzebowania, generacji i OZE z oficjalnego API `api.raporty.pse.pl/api/his-wlk-cal` oraz Energetyczny Kompas (`…/pdgsz`, zalecenia godzinowe na dziś i jutro), co 15 min (`GET /api/pse`). `ZORYA_PSE_ENABLED=0` wyłącza.
 
 Do `/api/local-alerts` trafiają tylko wyłączenia trwające lub zaczynające się w horyzoncie (`ZORYA_OPERATOR_HORIZON_H`), z opisem przyciętym do 300 znaków.
 
 **Ostrzeżenia IMGW-PIB.** Co 10 min z publicznego API `danepubliczne.imgw.pl/api/data/warningsmeteo` i `…/warningshydro`: ostrzeżenia meteorologiczne (zjawisko, stopień 1–3, prawdopodobieństwo, okno, powiaty TERYT → województwa) i hydrologiczne (wezbrania 1–3, susza hydrologiczna „do odwołania”, zlewnie → województwa). Kategorie „pogoda” i „hydro” w warstwie lokalnej, link do meteo.imgw.pl / hydro.imgw.pl. **Tylko informacyjnie**: nie zmieniają poziomu województw, nie wchodzą do alertu RCB/RSO ani do powiadomień (również bota SimpleX). Repostów IMGW z RSO parser nie bierze, więc nie ma duplikatów. `ZORYA_IMGW_ENABLED=0` wyłącza.
+
+## Kontekst: pogoda kosmiczna i cyberbezpieczeństwo
+
+`server/context.mjs`, `GET /api/context`. Tylko informacyjnie: nie zmienia poziomu województw ani powiadomień.
+
+- NOAA SWPC — `services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json`, co 30 min. `ZORYA_SPACE_ENABLED=0` wyłącza, `ZORYA_KP_URL` — lustro.
+- CERT Polska — `cert.pl/rss.xml`, co 60 min, bez not CVE, wpisy z ostatnich 45 dni. `ZORYA_CYBER_ENABLED=0` wyłącza, `ZORYA_CERT_URL` — lustro.
+
+## Cloudflare: pamięć podręczna
+
+Reguła typu „Cache Everything” obejmująca całą domenę przetrzymuje `/api/*`, `sw.js` i strony HTML przez godziny, mimo nagłówków `no-cache` z serwera. Aplikacja dokleja do zapytań o dane na żywo znacznik czasu (`_t`, `src/net.ts`), więc sama się przed tym broni, ale nowe wdrożenie dociera do użytkowników z opóźnieniem. Zalecane: Cache Rules → „Bypass cache” dla `/api/*`, `/sw.js` i `/app*` oraz Browser Cache TTL: „Respect Existing Headers”.
+
+ADS-B: serwer pyta `adsb.lol`, a po HTTP 429 przechodzi na `adsb.fi`; zablokowane źródło odpoczywa 10 minut.
 
 ## Bezpieczeństwo
 

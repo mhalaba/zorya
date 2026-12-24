@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { onceUrl } from "../net";
 
 // Time from the Starlink dish's NTP server (via /api/starlink-time).
 // Between syncs it ticks with performance.now(); it never shows the browser's own clock.
@@ -27,7 +28,7 @@ export function useStarlinkTime(): { now: number | null; syncedAt: number | null
     const load = async () => {
       const t0 = performance.now();
       try {
-        const r = await fetch("/api/starlink-time", { cache: "no-store" });
+        const r = await fetch(onceUrl("/api/starlink-time"), { cache: "no-store" });
         const j = await r.json();
         const t1 = performance.now();
         if (!alive) return;

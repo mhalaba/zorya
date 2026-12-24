@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { powiatLevels } from "../admin";
-import { deleteReport, postReport } from "../api";
+import { deleteReport, postReport, ReportRejected } from "../api";
 import { fmtDayTime } from "../format";
 import { azimuthDeg, haversineKm } from "../lib";
 import { LOCAL_META, localKindLabel, localWindow, visibleLocal } from "../overlays";
 import { openGmina } from "../place";
 import { syncPushSubscription, triggerTestPush } from "../push";
 import { shareSituationCard } from "../shareCard";
+import { EnergyCompass } from "../components/EnergyCompass";
+import { GminaRadar } from "../components/GminaRadar";
+import { Last12h } from "../components/Last12h";
 import { MarkSvg } from "../components/ui";
+import { goView } from "../nav";
 import { useStore } from "../store";
 import type { AdsbContext, PlaceInfo, SeismicContext, SheltersResponse, StormContext, TrackedObject } from "../types";
 
@@ -69,13 +73,13 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
   const watchGminy = useStore((s) => s.watchGminy);
   const selectedGmina = useStore((s) => s.selectedGmina);
   const toggleWatchGmina = useStore((s) => s.toggleWatchGmina);
-  const setAppTab = useStore((s) => s.setAppTab);
   const localAlerts = useStore((s) => s.localAlerts);
   const localCats = useStore((s) => s.localCats);
   const pse = useStore((s) => s.pse);
   const baltic = useStore((s) => s.baltic);
   const env = useStore((s) => s.environment);
   const border = useStore((s) => s.border);
+  const ctx = useStore((s) => s.context);
   const backendUrl = useStore((s) => s.backendUrl);
 
   // Push settings
@@ -109,6 +113,7 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
     storm?: StormContext;
     adsb?: AdsbContext;
     seismic?: SeismicContext;
+    failed?: boolean;
   } | null>(null);
 
   const base = (backendUrl || "").replace(/\/$/, "");
@@ -205,7 +210,7 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
   useEffect(() => {
     const anchor = primaryPlace?.gmina?.anchor;
     if (!anchor) return;
-    fetch(`${base}/api/shelters?lat=${anchor[1]}&lon=${anchor[0]}&km=25`)
+    fetch(`${base}/api/shelters?lat=${anchor[1]}&lon=${anchor[0]}&radius=25`)
       .then((r) => (r.ok ? (r.json() as Promise<SheltersResponse>) : null))
       .then((d) => {
         if (d) setShelters(d);
@@ -239,21 +244,28 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
       setRepNote("");
       setRepFeedback({
         text: res.queued
-          ? "Zapisano lokalnie (offline) — zostanie wysłane po odzyskaniu sieci."
+          ? "Brak połączenia. Zgłoszenie czeka na tym urządzeniu i zostanie wysłane, gdy wróci sieć (najpóźniej po 2 godzinach, potem przepada)."
           : "Zgłoszenie przyjęte (współrzędne zaokrąglone do siatki 500 m). Możesz je wycofać w ciągu 10 minut.",
         storm: res.storm_context,
         adsb: res.adsb_context,
         seismic: res.seismic_context,
       });
+    } catch (err) {
+      if (!(err instanceof ReportRejected)) throw err;
+      setRepFeedback({ text: `Serwer nie przyjął zgłoszenia: ${err.message}.`, failed: true });
     } finally {
       setRepBusy(false);
     }
   };
 
+  const radarAt = primaryPlace?.gmina.anchor
+    ? { lat: primaryPlace.gmina.anchor[1], lon: primaryPlace.gmina.anchor[0], name: primaryPlace.gmina.name, sample: false }
+    : { lat: 52.23, lon: 21.01, name: "Warszawa", sample: true };
+
   return (
     <div className="z-civic-wrap">
       <div className="z-civic-inner">
-        <div className="z-civic-brand">
+        <div className="z-civic-brand print-only">
           <MarkSvg />
           <span className="z-civic-wm">ZORYA</span>
           <span className="z-civic-tag">{mode === "zglos" ? "ZGŁOSZENIE TERENOWE" : "OCHRONA GMINY · PL"}</span>
@@ -282,7 +294,7 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
             <div className="z-card-head">
               <h1 id="zglos-title">Zgłoś obserwację w terenie</h1>
               {!webglError && (
-                <button type="button" className="z-btn-ghost" onClick={() => setAppTab("gmina")}>
+                <button type="button" className="z-btn-ghost" onClick={() => goView("gmina")}>
                   ← Moja gmina
                 </button>
               )}
@@ -366,7 +378,7 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
             </form>
 
             {repFeedback && (
-              <div className="z-feedback" role="status">
+              <div className={`z-feedback ${repFeedback.failed ? "bad" : ""}`} role="status">
                 <p>{repFeedback.text}</p>
                 {repFeedback.storm && (
                   <p className="z-storm-note">
@@ -393,12 +405,15 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                   .filter((r) => r.state !== "withdrawn")
                   .slice(0, 5)
                   .map((r) => {
-                    const canWithdraw = r.withdraw_until ? new Date(r.withdraw_until).getTime() > Date.now() : false;
+                    const canWithdraw = r.state === "queued" || (r.withdraw_until ? new Date(r.withdraw_until).getTime() > Date.now() : false);
                     return (
                       <div key={r.id} className="z-rep-row">
                         <div>
                           <b>{REPORT_TYPES.find((t) => t.id === r.kind)?.label ?? r.kind}</b> · {r.place_label ?? "Polska"} ·{" "}
-                          <span className="z-muted">{fmtDayTime(r.observed_at)}</span>
+                          <span className="z-muted">
+                            {fmtDayTime(r.observed_at)}
+                            {r.state === "queued" ? " · czeka na sieć" : ""}
+                          </span>
                           {r.note ? <div className="z-muted">„{r.note}”</div> : null}
                         </div>
                         {canWithdraw && (
@@ -430,7 +445,7 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                     {geoBusy ? "Lokalizuję…" : "Moje położenie"}
                   </button>
                   {!webglError && (
-                    <button type="button" className="z-btn-ghost" onClick={() => setAppTab("mapa")}>
+                    <button type="button" className="z-btn-ghost" onClick={() => goView("mapa")}>
                       Otwórz mapę →
                     </button>
                   )}
@@ -526,7 +541,7 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                                 className="z-btn-ghost"
                                 onClick={() => {
                                   void openGmina({ gmina: gid }, true);
-                                  setAppTab("mapa");
+                                  goView("mapa");
                                 }}
                               >
                                 Na mapie
@@ -591,6 +606,9 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
               )}
             </section>
 
+            <GminaRadar {...radarAt} />
+            <Last12h canReplay={!webglError} />
+
             {/* 2. National Resilience Context: PSE KSE, PAA Radiation, IMGW River Gauges, Baltic */}
             <section className="z-card" aria-labelledby="odpornosc-title">
               <h2 id="odpornosc-title">Odporność krajowa i środowisko</h2>
@@ -604,10 +622,11 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                       {(pse.generation_mw ?? 0).toLocaleString("pl-PL")} MW · OZE {pse.oze_share_pct ?? 0}%
                     </div>
                   )}
+                  {!!pse?.compass?.hours.length && <EnergyCompass compass={pse.compass} />}
                 </div>
                 <div className="z-res-tile">
                   <div className="z-label">Sytuacja radiacyjna (PAA / PMS)</div>
-                  <div className="z-res-main">{env?.radiation?.label_pl ?? "Tło naturalne w normie (~0,09 µSv/h)"}</div>
+                  <div className="z-res-main">{env?.radiation?.label_pl ?? "Ładowanie danych…"}</div>
                   <div className="z-muted">
                     Oficjalna mapa Państwowej Agencji Atomistyki:{" "}
                     <a href="https://monitoring.paa.gov.pl/" target="_blank" rel="noopener noreferrer">
@@ -661,6 +680,45 @@ export function MojaGmina({ mode = "gmina", webglError = null }: { mode?: "gmina
                       : "Automatyczna korelacja ze zgłoszeniami huku na Śląsku i w Małopolsce"}
                   </div>
                 </div>
+                {ctx?.space.enabled && (
+                  <div className="z-res-tile">
+                    <div className="z-label">Pogoda kosmiczna i GPS (NOAA SWPC)</div>
+                    <div className="z-res-main">{ctx.space.label_pl ?? "Brak odczytu indeksu Kp"}</div>
+                    <div className="z-muted">
+                      {ctx.space.note_pl ? `${ctx.space.note_pl} ` : ""}
+                      <a href={ctx.space.url} target="_blank" rel="noopener noreferrer">
+                        swpc.noaa.gov
+                      </a>
+                      {!ctx.space.ok && ctx.space.fetched_at ? ` · dane z ${fmtDayTime(ctx.space.fetched_at)}` : ""}
+                    </div>
+                  </div>
+                )}
+                {ctx?.cyber.enabled && (
+                  <div className="z-res-tile">
+                    <div className="z-label">Cyberbezpieczeństwo (CERT Polska)</div>
+                    {ctx.cyber.items.length ? (
+                      <ul className="z-em-list">
+                        {ctx.cyber.items.slice(0, 3).map((p) => (
+                          <li key={p.id}>
+                            <a href={p.url} target="_blank" rel="noopener noreferrer">
+                              {p.title}
+                            </a>{" "}
+                            <span className="z-muted">{fmtDayTime(p.at)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <div className="z-muted">{ctx.cyber.ok ? "Brak nowych wpisów z ostatnich 45 dni." : "Brak połączenia z cert.pl."}</div>
+                    )}
+                    <div className="z-muted">
+                      Podejrzany SMS prześlij na <strong>8080</strong>, stronę lub e-mail zgłoś na{" "}
+                      <a href="https://incydent.cert.pl/" target="_blank" rel="noopener noreferrer">
+                        incydent.cert.pl
+                      </a>
+                      .
+                    </div>
+                  </div>
+                )}
                 <div className="z-res-tile">
                   <div className="z-label">Transport: drogi i kolej (KPD / PKP / RSO)</div>
                   <div className="z-res-main">

@@ -36,10 +36,10 @@ export function SiteHeader() {
         <a href="/zrodla">{s("web.menu_sources")}</a>
         <a href="/prywatnosc">{s("web.menu_privacy")}</a>
         <a href="/status">{s("web.menu_status")}</a>
-        <a className="btn" href="/app/mapa" style={{ height: 40 }}>
-          {s("web.open_app")}
-        </a>
       </nav>
+      <a className="btn top-app" href="/app/mapa" style={{ height: 40 }}>
+        {s("web.open_app")}
+      </a>
       <StarlinkClock />
     </header>
   );
@@ -353,6 +353,31 @@ export function SourcesPage() {
           <b>{src.name}.</b> {src.attribution || src.description}
         </p>
       ))}
+      <h2 className="z-h2">Warstwy informacyjne</h2>
+      <p>Nie wpływają na poziom województw.</p>
+      <ul className="about-list">
+        <li>
+          <b>Ukraina:</b> własny silnik Zorya (publiczne kanały Telegram z rejestru NEPTUN), uzupełnienie MAPA.UA, nazwy GeoNames (CC BY 4.0).
+        </li>
+        <li>
+          <b>Przestrzeń powietrzna:</b> plan AUP/UUP PAŻP, NOTAM.
+        </li>
+        <li>
+          <b>Samoloty i GPS:</b> adsb.lol (ODbL), adsb.fi, gpsjam.org (dane ADS-B Exchange), NOAA SWPC (indeks Kp, domena publiczna).
+        </li>
+        <li>
+          <b>Internet:</b> IODA, Georgia Tech.
+        </li>
+        <li>
+          <b>Pogoda i woda:</b> źródłem danych jest IMGW-PIB; dane zostały przetworzone. Powietrze i wiatr: Open-Meteo (CC BY 4.0).
+        </li>
+        <li>
+          <b>Prąd:</b> PSE (bilans KSE i Energetyczny Kompas), TAURON Dystrybucja, PGE Dystrybucja, Energa-Operator, Enea Operator.
+        </li>
+        <li>
+          <b>Wstrząsy:</b> EMSC. <b>Cyberbezpieczeństwo:</b> CERT Polska.
+        </li>
+      </ul>
       <p>
         <b>Mapa.</b> Podkład OpenFreeMap, dane © współtwórcy OpenStreetMap (ODbL). Granice obwodów Ukrainy: GADM.
       </p>

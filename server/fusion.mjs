@@ -997,3 +997,23 @@ export function stampHistory(bundle, state) {
   bundle.signals = state.signals || [];
   return bundle;
 }
+
+/** The last `hours` of the rolling bundle, with t0 and sample indices re-based. */
+export function sliceHistory(bundle, hours) {
+  const n = Math.min(bundle.n, Math.round((hours * 3600) / bundle.step_s));
+  const skip = bundle.n - n;
+  // The bundle is updated in place and response bodies are cached by object identity: always hand out a new object.
+  if (!skip) return { ...bundle };
+  return {
+    ...bundle,
+    hours,
+    n,
+    t0: new Date(new Date(bundle.t0).getTime() + skip * bundle.step_s * 1000).toISOString(),
+    max_pl: bundle.max_pl.slice(skip),
+    voivodeships: Object.fromEntries(Object.entries(bundle.voivodeships).map(([id, arr]) => [id, arr.slice(skip)])),
+    objects: bundle.objects.map((o) => ({
+      ...o,
+      samples: o.samples.filter((s) => s.t >= skip).map((s) => ({ ...s, t: s.t - skip })),
+    })),
+  };
+}

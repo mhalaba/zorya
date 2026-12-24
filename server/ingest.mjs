@@ -369,7 +369,49 @@ export function neptunRaw() {
 }
 
 const ADSB_GAP_MS = 3500;
+const ADSB_COOLDOWN_MS = 10 * 60_000;
 let adsbPartialError = "";
+
+/** Same readsb-style answer from both; adsb.fi lists aircraft under `aircraft` for area queries. */
+export const ADSB_PROVIDERS = [
+  { name: "adsb.lol", pl: "https://api.adsb.lol/v2/lat/52.13/lon/19.40/dist/250", mil: "https://api.adsb.lol/v2/mil" },
+  { name: "adsb.fi", pl: "https://opendata.adsb.fi/api/v2/lat/52.13/lon/19.40/dist/250", mil: "https://opendata.adsb.fi/api/v2/mil" },
+];
+const adsbCooldown = new Map();
+const acList = (j) => ({ ac: j?.ac || j?.aircraft || [] });
+
+/**
+ * Poland + military traffic from the first provider that answers. A provider that fails both queries (typically
+ * HTTP 429) rests for 10 minutes: asking every minute only prolongs the block.
+ */
+export async function fetchAdsb({ get, wait, providers = ADSB_PROVIDERS, cooldown = adsbCooldown, now = Date.now() }) {
+  const errors = [];
+  const awake = providers.filter((p) => (cooldown.get(p.name) || 0) <= now);
+  if (!awake.length) throw new Error(`${providers.map((p) => p.name).join(", ")}: przerwa po limicie zapytań`);
+  for (const p of awake) {
+    const part = [];
+    const ask = async (label, url) => {
+      try {
+        return acList(await get(url));
+      } catch (e) {
+        part.push(`${p.name} ${label}: ${e.message || e}`);
+        return null;
+      }
+    };
+    const pl = await ask("PL", p.pl);
+    // Both providers rate-limit per client: a second request within ~2 s gets HTTP 429, so space them out.
+    await wait(ADSB_GAP_MS);
+    const mil = await ask("mil", p.mil);
+    if (pl || mil) {
+      cooldown.delete(p.name);
+      return { provider: p.name, pl: pl || { ac: [] }, mil: mil || { ac: [] }, partial: part.join(" · ") };
+    }
+    cooldown.set(p.name, now + ADSB_COOLDOWN_MS);
+    errors.push(...part);
+  }
+  throw new Error(errors.join(" · ") || "ADS-B niedostępny");
+}
+let adsbProvider = "adsb.lol";
 
 async function settle(name, fn) {
   try {
@@ -389,22 +431,13 @@ export async function ingestLive() {
     }),
     settle("ua", async () => mapUaAlerts((await getJson("https://neptun.in.ua/api/v1/alerts")).json)),
     settle("adsb", async () => {
-      // adsb.lol rate-limits per client: a second request within ~2 s gets HTTP 429, so space them out.
-      const errors = [];
-      const get = async (label, url) => {
-        try {
-          return (await getJson(url)).json;
-        } catch (e) {
-          errors.push(`${label}: ${e.message || e}`);
-          return null;
-        }
-      };
-      const pl = await get("PL", "https://api.adsb.lol/v2/lat/52.13/lon/19.40/dist/250");
-      await new Promise((r) => setTimeout(r, ADSB_GAP_MS));
-      const mil = await get("mil", "https://api.adsb.lol/v2/mil");
-      adsbPartialError = errors.join(" · ");
-      if (!pl && !mil) throw new Error(adsbPartialError || "ADS-B niedostępny");
-      return mergeAdsb(pl || { ac: [] }, mil || { ac: [] });
+      const r = await fetchAdsb({
+        get: async (url) => (await getJson(url)).json,
+        wait: (ms) => new Promise((ok) => setTimeout(ok, ms)),
+      });
+      adsbPartialError = r.partial;
+      adsbProvider = r.provider;
+      return mergeAdsb(r.pl, r.mil);
     }),
     settle("rso", async () => mapRso((await getJson("https://komunikaty.tvp.pl/komunikatyxml/wszystkie/wszystkie/0?_format=json")).json)),
     settle("rss", async () => {
@@ -468,7 +501,7 @@ export async function ingestLive() {
       "adsb",
       cache.adsb,
       now,
-      `adsb.lol · ${adsb.filter((a) => !a.mil).length} cywilnych nad PL · ${adsb.filter((a) => a.mil).length} wojskowych · 0 pkt` +
+      `${adsbProvider} · ${adsb.filter((a) => !a.mil).length} cywilnych nad PL · ${adsb.filter((a) => a.mil).length} wojskowych · 0 pkt` +
         (adsbPartialError ? ` · częściowo: ${adsbPartialError}` : ""),
       adsb.length
     ),
