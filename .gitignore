@@ -11,3 +11,4 @@ server/vapid.json
 server/push-subs.json
 server/ops.json
 .claude/
+data/
