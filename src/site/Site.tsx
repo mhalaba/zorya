@@ -36,10 +36,10 @@ export function SiteHeader() {
         <a href="/zrodla">{s("web.menu_sources")}</a>
         <a href="/prywatnosc">{s("web.menu_privacy")}</a>
         <a href="/status">{s("web.menu_status")}</a>
-        <a className="btn" href="/app/mapa" style={{ height: 40 }}>
-          {s("web.open_app")}
-        </a>
       </nav>
+      <a className="btn top-app" href="/app/mapa" style={{ height: 40 }}>
+        {s("web.open_app")}
+      </a>
       <StarlinkClock />
     </header>
   );
@@ -80,7 +80,6 @@ export function SiteFooter({ status, lang = "pl" }: { status?: StatusPayload | n
         <a href="/jak-dziala">Jak działa</a>
         <a href="/zrodla">Źródła danych i licencje</a>
         <a href="/prywatnosc">Polityka prywatności</a>
-        <a href="https://github.com/mhalaba/zorya">Kod źródłowy</a>
         <a href="/kontakt">Kontakt</a>
         <a href="mailto:m@zorya.website">m@zorya.website</a>
       </div>
@@ -338,6 +337,9 @@ export function StatusPage() {
           </div>
         ))}
       </div>
+      <p>
+        <a href="/app/operator">Panel operatora</a>
+      </p>
     </SitePage>
   );
 }
@@ -354,6 +356,31 @@ export function SourcesPage() {
           <b>{src.name}.</b> {src.attribution || src.description}
         </p>
       ))}
+      <h2 className="z-h2">Warstwy informacyjne</h2>
+      <p>Nie wpływają na poziom województw.</p>
+      <ul className="about-list">
+        <li>
+          <b>Ukraina:</b> własny silnik Zorya (publiczne kanały Telegram z rejestru NEPTUN), uzupełnienie MAPA.UA, nazwy GeoNames (CC BY 4.0).
+        </li>
+        <li>
+          <b>Przestrzeń powietrzna:</b> plan AUP/UUP PAŻP, NOTAM.
+        </li>
+        <li>
+          <b>Samoloty i GPS:</b> adsb.lol (ODbL), adsb.fi, gpsjam.org (dane ADS-B Exchange), NOAA SWPC (indeks Kp, domena publiczna).
+        </li>
+        <li>
+          <b>Internet:</b> IODA, Georgia Tech.
+        </li>
+        <li>
+          <b>Pogoda i woda:</b> źródłem danych jest IMGW-PIB; dane zostały przetworzone. Powietrze i wiatr: Open-Meteo (CC BY 4.0).
+        </li>
+        <li>
+          <b>Prąd:</b> PSE (bilans KSE i Energetyczny Kompas), TAURON Dystrybucja, PGE Dystrybucja, Energa-Operator, Enea Operator.
+        </li>
+        <li>
+          <b>Wstrząsy:</b> EMSC. <b>Cyberbezpieczeństwo:</b> CERT Polska.
+        </li>
+      </ul>
       <p>
         <b>Mapa.</b> Podkład OpenFreeMap, dane © współtwórcy OpenStreetMap (ODbL). Granice obwodów Ukrainy: GADM.
       </p>
@@ -372,9 +399,6 @@ export function ContactPage() {
         E-mail: <a href={`mailto:${s("pages.contact_email")}`}>{s("pages.contact_email")}</a>
       </p>
       <p>
-        <a href="https://github.com/mhalaba/zorya">{s("settings.source_code")}</a>
-      </p>
-      <p>
         {s("pages.foundation_line")}. {s("pages.foundation_krs")}
       </p>
     </SitePage>
@@ -387,9 +411,8 @@ function renderInline(text: string): ReactNode[] {
     if (!chunk) return;
     const bold = chunk.startsWith("**") && chunk.endsWith("**");
     const body = bold ? chunk.slice(2, -2) : chunk;
-    const parts = body.split(/(m@zorya\.website|github\.com\/mhalaba\/zorya)/g).map((part, j) => {
+    const parts = body.split(/(m@zorya\.website)/g).map((part, j) => {
       if (part === "m@zorya.website") return <a key={j} href="mailto:m@zorya.website">{part}</a>;
-      if (part === "github.com/mhalaba/zorya") return <a key={j} href="https://github.com/mhalaba/zorya">{part}</a>;
       return part;
     });
     out.push(bold ? <b key={i}>{parts}</b> : <span key={i}>{parts}</span>);

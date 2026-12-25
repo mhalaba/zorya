@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useStore } from "../store";
-import { MAPAUA_URL, NEPTUN_URL, uaCounts, uaDrawn } from "../mapaua";
+import { uaCounts, uaDrawn } from "../mapaua";
 import { nearUkraine, useUaAreaReady } from "../map/uaArea";
-import { GNSS_COLORS, GPSJAM_URL, IODA_URL, LOCAL_META, LOCAL_ORDER, NET_COLORS, visibleLocal } from "../overlays";
+import { GNSS_COLORS, LOCAL_META, LOCAL_ORDER, NET_COLORS, visibleLocal } from "../overlays";
 import { shareSituationCard } from "../shareCard";
 import type { CameraKind, LocalCategory } from "../types";
 
@@ -81,6 +81,7 @@ export function MapLayers() {
   const pse = useStore((s) => s.pse);
   const env = useStore((s) => s.environment);
   const border = useStore((s) => s.border);
+  const space = useStore((s) => s.context?.space);
   const adsbCount = useStore((s) => s.state?.adsb.length ?? 0);
 
   const st = useStore(
@@ -112,26 +113,36 @@ export function MapLayers() {
   );
   const [open, setOpen] = useState(false);
   useUaAreaReady();
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
 
   const all = uaCounts(uaDrawn(snap?.objects, { missile: true, bomb: true, drone: true }, nearUkraine));
   const drawn = uaCounts(uaDrawn(snap?.objects, { missile: st.uaMissilesOn, bomb: st.uaBombsOn, drone: st.uaDronesOn }, nearUkraine));
   const nm = all.missile;
   const nb = all.bomb;
   const nd = all.drone;
-  const uaOn = !!snap?.enabled && (st.uaMissilesOn || st.uaBombsOn || st.uaDronesOn);
   const notamZones = air?.notam.items.filter((n) => n.map).length ?? 0;
   const allLocal = (local?.items ?? []).filter((a) => a.state !== "ended");
   const nLocal = (c: LocalCategory) => allLocal.filter((a) => a.categories.includes(c)).length;
   const spoofCells = gnss?.live.spoof_cells ?? 0;
 
   return (
-    <>
       <div className="ua-layers">
         <button type="button" className="ua-layers-btn" aria-expanded={open} onClick={() => setOpen((x) => !x)} title="Warstwy mapy">
           Warstwy{nm ? ` · ${nm} rak.` : ""}
         </button>
         {open && (
           <div className="ua-layers-pop" role="group" aria-label="Warstwy mapy">
+            <div className="ly-head">
+              <b>Warstwy mapy</b>
+              <button type="button" className="md-close" onClick={() => setOpen(false)} aria-label="Zamknij warstwy">
+                ×
+              </button>
+            </div>
             <div className="ly-h">Szybkie profile warstw</div>
             <div className="z-presets">
               <button type="button" onClick={() => st.applyLayerPreset("air")} title="Tylko zagrożenia powietrzne i strefy">
@@ -290,6 +301,7 @@ export function MapLayers() {
 
             <div className="tiny">
               {pse?.ok ? `KSE (PSE): ${pse.label_pl} (${pse.demand_mw} MW, OZE ${pse.oze_share_pct}%). ` : ""}
+              {space?.ok ? `Kp: ${space.label_pl}. ` : ""}
               {env?.radiation ? `Radiacja: ${env.radiation.label_pl}. ` : ""}
               {border?.metar.ok && border.metar.stations.length
                 ? `METAR: ${border.metar.stations.map((m) => `${m.icao} ${m.flt_cat || ""}`).join(" · ")}. `
@@ -302,38 +314,5 @@ export function MapLayers() {
           </div>
         )}
       </div>
-      {((st.netOn && net?.enabled) || (st.gnssOn && gnss?.enabled)) && (
-        <div className="ua-attr net-attr">
-          {st.netOn && net?.enabled && (
-            <>
-              Internet:{" "}
-              <a href={IODA_URL} target="_blank" rel="noopener noreferrer">IODA, Georgia Tech</a>
-              {net.cloudflare.enabled ? " · Cloudflare Radar (CC BY-NC 4.0)" : ""}.{" "}
-            </>
-          )}
-          {st.gnssOn && gnss?.enabled && (
-            <>
-              GPS:{" "}
-              <a href={GPSJAM_URL} target="_blank" rel="noopener noreferrer">gpsjam.org</a> (ADS-B Exchange) ·{" "}
-              <a href="https://adsb.lol" target="_blank" rel="noopener noreferrer">adsb.lol</a> (ODbL) ·{" "}
-              <a href="https://adsb.fi" target="_blank" rel="noopener noreferrer">adsb.fi</a>
-            </>
-          )}
-        </div>
-      )}
-      {uaOn && (
-        <div className="ua-attr">
-          Źródło: własny silnik Zorya (kanały Telegram z rejestru{" "}
-          <a href={NEPTUN_URL} target="_blank" rel="noopener noreferrer">
-            NEPTUN
-          </a>
-          ) · uzupełnienie:{" "}
-          <a href={MAPAUA_URL} target="_blank" rel="noopener noreferrer">
-            MAPA.UA
-          </a>
-          <span className="ua-note">Szacunkowe pozycje z komunikatów, to nie jest oficjalne ostrzeżenie.</span>
-        </div>
-      )}
-    </>
   );
 }

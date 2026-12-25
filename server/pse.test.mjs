@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parsePseSnapshot } from "./pse.mjs";
+import { parseCompass, parsePseSnapshot } from "./pse.mjs";
 
 test("parsePseSnapshot extracts demand, generation, OZE share, net import and calm KSE status", () => {
   const snap = parsePseSnapshot({
@@ -31,4 +31,19 @@ test("parsePseSnapshot extracts demand, generation, OZE share, net import and ca
     value: [{ dtime_utc: "2026-12-08 18:00:00", demand: 25000, jg: 19500, wi: 400, pv: 0, swm_p: 3900, swm_np: 200 }],
   });
   assert.equal(strained.status, "strained");
+});
+
+test("parseCompass keeps active rows from the current hour on", () => {
+  const r = (dtime_utc, usage_fcst, is_active = true) => ({ dtime_utc, usage_fcst, is_active });
+  const c = parseCompass(
+    { value: [r("2026-12-24 09:00", 1), r("2026-12-24 10:00", 3, false), r("2026-12-24 11:00", 2), r("2026-12-24 10:00", 0), r("2026-12-24 12:00", 9), r("2026-12-24 13:00", null)] },
+    Date.parse("2026-12-24T10:45:00Z")
+  );
+  assert.deepEqual(c.hours, [
+    { at: "2026-12-24T10:00:00.000Z", level: 0 },
+    { at: "2026-12-24T11:00:00.000Z", level: 2 },
+  ]);
+  assert.equal(c.now, 0);
+  assert.equal(c.label_pl, "zalecane użytkowanie");
+  assert.equal(parseCompass({ value: [] }), null);
 });

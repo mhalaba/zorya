@@ -21,7 +21,17 @@ export function syncPushSubscription() {
   return chain;
 }
 
-async function ensureBrowserSubscription(): Promise<PushSubscription | null> {
+/** Set while this device gets operator alerts: they share the browser's one push subscription. */
+export const OPS_DEVICE_KEY = "zorya-ops-device";
+const opsDevice = () => {
+  try {
+    return localStorage.getItem(OPS_DEVICE_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
+export async function ensureBrowserSubscription(): Promise<PushSubscription | null> {
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return null;
   if (Notification.permission !== "granted") return null;
   const reg = await navigator.serviceWorker.ready;
@@ -54,7 +64,7 @@ async function sync() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ endpoint: existing.endpoint }),
       }).catch(() => undefined);
-      await existing.unsubscribe().catch(() => undefined);
+      if (!opsDevice()) await existing.unsubscribe().catch(() => undefined);
     }
     return;
   }

@@ -10,6 +10,7 @@ import { MapCanvas } from "../map/MapCanvas";
 import { MapHud } from "../components/Chrome";
 import { MarkSvg } from "../components/ui";
 import { MapDetail } from "../components/MapDetail";
+import { MapFooter } from "../components/MapFooter";
 import { MapLayers, QuickChips } from "../components/MapLayers";
 import { MapSearch } from "../components/MapSearch";
 import { ReplayBar } from "../components/ReplayBar";
@@ -24,7 +25,12 @@ class MapErrorBoundary extends Component<{ children: ReactNode }, { err: string 
   }
   render() {
     if (this.state.err) {
-      return <MojaGmina mode="gmina" webglError={this.state.err} />;
+      return (
+        <div className="civic-fallback">
+          <MapHud />
+          <MojaGmina mode="gmina" webglError={this.state.err} />
+        </div>
+      );
     }
     return this.props.children;
   }
@@ -56,24 +62,38 @@ export function Mapa() {
 
   return (
     <main className={`map live-map ${historyMode ? "is-replay" : ""}`} aria-label={s("map.a11y")}>
-      <MapHud />
       <MapErrorBoundary>
         <MapCanvas />
-        <StarlinkMapPanel />
-        <div className="map-top">
-          <MapSearch />
-          <QuickChips />
-        </div>
-        {(offline || deadSources.length > 0) && !historyMode && (
-          <div className="z-map-warn" role="status">
-            {offline
-              ? `Tryb offline — ostatni odebrany stan${stateAt ? ` z ${fmtDayTime(new Date(stateAt).toISOString())}` : ""}`
-              : `Ograniczona widoczność źródeł (${deadSources.map((d) => d.id.toUpperCase()).join(", ")}) — sprawdzaj Alert RCB`}
+        <div className="map-ui">
+          <MapHud />
+          <div className="map-ui-left">
+            <MapSearch />
+            <QuickChips />
+            {(offline || deadSources.length > 0) && !historyMode && (
+              <div className="z-map-warn" role="status">
+                {offline
+                  ? `Tryb offline — ostatni odebrany stan${stateAt ? ` z ${fmtDayTime(new Date(stateAt).toISOString())}` : ""}`
+                  : `Ograniczona widoczność źródeł (${deadSources.map((d) => d.id.toUpperCase()).join(", ")}) — sprawdzaj Alert RCB`}
+              </div>
+            )}
+            <MapDetail />
           </div>
-        )}
-        <MapLayers />
+          <div className="map-ui-right">
+            <StarlinkMapPanel />
+            <MapLayers />
+          </div>
+        </div>
         <ReplayBar />
-        <MapDetail />
+        {fusion && (
+          <MapFooter
+            time={fmtDayTime(fusion.generated_at)}
+            main={`W locie nad Ukrainą: ${uaLive} · alarmy UA: ${ua}`}
+            more={
+              `NEPTUN ${fusion.objects.length} · ADS-B ${fusion.adsb.length} · NOTAM ${notams} · lokalne ${local}` +
+              (pse?.ok && pse.demand_mw ? ` · KSE ${(pse.demand_mw / 1000).toFixed(1).replace(".", ",")} GW` : "")
+            }
+          />
+        )}
       </MapErrorBoundary>
       {connecting && !fusion && (
         <div className="z-brand-splash" role="status" aria-live="polite">
@@ -82,20 +102,6 @@ export function Mapa() {
           </div>
           <div className="z-splash-wm">{s("brand.wordmark")}</div>
           <div className="z-splash-sub">{s("home.loading")}</div>
-        </div>
-      )}
-      {fusion && (
-        <div className="z-watermark" aria-hidden="true">
-          <MarkSvg />
-          <span>ZORYA.WEBSITE</span>
-          <span className="z-wm-sep">·</span>
-          <span>{fmtDayTime(fusion.generated_at)}</span>
-        </div>
-      )}
-      {fusion && (
-        <div className="map-attr">
-          Ukraina: w locie {uaLive} · alarmy UA {ua} · NEPTUN {fusion.objects.length} · ADS-B {fusion.adsb.length} · NOTAM {notams} · lokalne {local}
-          {pse?.ok && pse.demand_mw ? ` · KSE ${(pse.demand_mw / 1000).toFixed(1).replace(".", ",")} GW` : ""}
         </div>
       )}
     </main>

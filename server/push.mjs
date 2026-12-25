@@ -136,7 +136,7 @@ export function isQuietNow(quiet, now = Date.now()) {
   return fromMin < toMin ? curMin >= fromMin && curMin < toMin : curMin >= fromMin || curMin < toMin;
 }
 
-function validateSubscription(subscription) {
+export function validateSubscription(subscription) {
   if (!subscription?.endpoint || !subscription?.keys?.p256dh || !subscription?.keys?.auth) {
     throw new Error("zły endpoint");
   }
@@ -397,6 +397,15 @@ async function notifyOnce(state) {
     updatePushSubRuntimeInDb(survivingDirty);
   }
   if (dirtySubs.length || gone.size) saveSubsJson();
+}
+
+/** Outage notice for the operator (server/ops.mjs). Kept for hours: it is still true when the phone comes back online. */
+export async function sendOpsPush(subscription, { kind, title, body, urgent }) {
+  await webpush.sendNotification(
+    subscription,
+    JSON.stringify({ title, body, level: kind === "up" ? "zrodla" : "awaria", tag: `zorya-ops-${kind}-${Date.now()}`, url: "/app/operator" }),
+    { TTL: 12 * 3600, urgency: urgent ? "high" : "normal", timeout: SEND_TIMEOUT_MS }
+  );
 }
 
 /** Sends one immediate self-test push to a validated browser subscription so users can verify iOS/Android delivery. */

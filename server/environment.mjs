@@ -132,7 +132,7 @@ export function evaluateRadiation(input, now = Date.now()) {
   let status = "normal";
   let label_pl = vals.length
     ? `Tło promieniowania w normie (mediana ${median?.toFixed(2).replace(".", ",")} µSv/h)`
-    : "Brak skonfigurowanego strumienia stacji PMS (PAA: mapa.paa.gov.pl)";
+    : "Zorya nie ma odczytów stacji PMS. Sprawdź mapę PAA";
   if (alerts.length >= 2) {
     status = "alert";
     label_pl = `Podwyższona moc dawki na ${alerts.length} stacjach (maks. ${max?.toFixed(2).replace(".", ",")} µSv/h) — sprawdź komunikaty PAA`;

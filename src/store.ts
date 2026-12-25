@@ -12,10 +12,10 @@ import type {
 } from "./model";
 import type {
   AirspaceSnapshot,
-  AppTab,
   BalticSnapshot,
   BorderSnapshot,
   CameraKind,
+  ContextSnapshot,
   EnvironmentSnapshot,
   FeedRevs,
   FusionState,
@@ -100,16 +100,16 @@ interface Settings {
   baltic: BalticSnapshot | null;
   environment: EnvironmentSnapshot | null;
   border: BorderSnapshot | null;
+  context: ContextSnapshot | null;
   feedRevs: FeedRevs;
-  appTab: AppTab;
   setNetOutages: (t: NetOutagesSnapshot | null) => void;
   setGnss: (t: GnssSnapshot | null) => void;
   setPse: (t: PseSnapshot | null) => void;
   setBaltic: (t: BalticSnapshot | null) => void;
   setEnvironment: (t: EnvironmentSnapshot | null) => void;
   setBorder: (t: BorderSnapshot | null) => void;
+  setContext: (t: ContextSnapshot | null) => void;
   setFeedRevs: (r: FeedRevs) => void;
-  setAppTab: (tab: AppTab) => void;
   setQuietEnabled: (v: boolean) => void;
   applyLayerPreset: (preset: LayerPreset) => void;
   localOn: boolean;
@@ -183,6 +183,8 @@ interface Actions {
   muteEvent: (id: string, until: number) => void;
   addReport: (r: UserReport) => void;
   withdrawReport: (id: string) => void;
+  /** A report queued offline reached the server: it now has the server's id. */
+  reportSent: (localId: string, sent: { id: string; withdraw_until?: string }) => void;
   markAlarmOpened: (id: string) => void;
   cacheHorizon: (h: HorizonPayload | null) => void;
   setView: (view: NavId) => void;
@@ -285,16 +287,16 @@ export const useStore = create<Store>()(
       baltic: null,
       environment: null,
       border: null,
+      context: null,
       feedRevs: {},
-      appTab: "mapa",
       setNetOutages: (netOutages) => set({ netOutages }),
       setGnss: (gnss) => set({ gnss }),
       setPse: (pse) => set({ pse }),
       setBaltic: (baltic) => set({ baltic }),
       setEnvironment: (environment) => set({ environment }),
       setBorder: (border) => set({ border }),
+      setContext: (context) => set({ context }),
       setFeedRevs: (feedRevs) => set({ feedRevs }),
-      setAppTab: (appTab) => set({ appTab }),
       setQuietEnabled: (quietEnabled) => set({ quietEnabled }),
       applyLayerPreset: (preset) =>
         set((s) => {
@@ -416,6 +418,8 @@ export const useStore = create<Store>()(
       addReport: (r) => set((s) => ({ reports: [r, ...s.reports] })),
       withdrawReport: (id) =>
         set((s) => ({ reports: s.reports.map((r) => (r.id === id ? { ...r, state: "withdrawn" as const } : r)) })),
+      reportSent: (localId, sent) =>
+        set((s) => ({ reports: s.reports.map((r) => (r.id === localId ? { ...r, ...sent, state: "sent" as const } : r)) })),
       markAlarmOpened: (id) => set((s) => ({ alarmOpened: { ...s.alarmOpened, [id]: true } })),
       cacheHorizon: (h) => {
         if (h?.sample) return;
@@ -509,7 +513,8 @@ export const useStore = create<Store>()(
       setLiveState: (state) => set({ state, stateAt: Date.now(), connecting: false, offline: false }),
       setConnecting: (connecting) => set({ connecting }),
       setHistory: (history) => set({ history }),
-      setHistoryMode: (historyMode) => set({ historyMode, historyPlaying: false }),
+      // Leaving the archive drops the bundle, so the next visit loads current data.
+      setHistoryMode: (historyMode) => set({ historyMode, historyPlaying: false, ...(historyMode ? {} : { history: null }) }),
       setHistoryIdx: (historyIdx) => set({ historyIdx }),
       setHistoryPlaying: (historyPlaying) => set({ historyPlaying }),
       setHistorySpeed: (historySpeed) => set({ historySpeed }),

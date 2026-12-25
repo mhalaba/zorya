@@ -49,7 +49,7 @@ let unreachableCams = new Set();
  * Checks non-blacked-out camera links (SSRF-safe) in batches of 6 with 5s timeout,
  * returning IDs whose URL fails with HTTP >= 404 or network error.
  */
-export async function probeCameraBatch(cameras, fetchFn = fetch) {
+export async function probeCameraBatch(cameras, fetchFn = fetch, { lookup } = {}) {
   const dead = new Set();
   const list = (Array.isArray(cameras) ? cameras : []).filter((c) => !c.blackout && c.url);
   for (let i = 0; i < list.length; i += 6) {
@@ -57,7 +57,7 @@ export async function probeCameraBatch(cameras, fetchFn = fetch) {
     await Promise.all(
       chunk.map(async (c) => {
         try {
-          await assertSafeUpstreamUrl(c.url);
+          await assertSafeUpstreamUrl(c.url, lookup ? { lookup } : {});
           let res = await fetchFn(c.url, { method: "HEAD", redirect: "follow", signal: AbortSignal.timeout(5000) });
           if (res.status === 405 || res.status === 403) {
             res = await fetchFn(c.url, { method: "GET", redirect: "follow", signal: AbortSignal.timeout(5000) });

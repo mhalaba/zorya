@@ -154,8 +154,10 @@ function Shell({ title, sub, level, onClose, children }: {
   children: React.ReactNode;
 }) {
   const lv = level ? LEVEL[level] : null;
+  const [tall, setTall] = useState(false);
   return (
-    <section className="map-detail" role="dialog" aria-label={title}>
+    <section className={`map-detail ${tall ? "tall" : ""}`} role="dialog" aria-label={title}>
+      <button type="button" className="md-handle" aria-expanded={tall} aria-label={tall ? "Zmniejsz panel" : "Powiększ panel"} onClick={() => setTall((x) => !x)} />
       <div className="md-head">
         <div className="md-titles">
           <h2>{title}</h2>

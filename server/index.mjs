@@ -6,7 +6,7 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import { WebSocketServer } from "ws";
-import { buildState, emptyHistory, stampHistory, VOIV } from "./fusion.mjs";
+import { buildState, emptyHistory, sliceHistory, stampHistory, VOIV } from "./fusion.mjs";
 import { ingestLive, emptyInput, INGEST_EVERY_MS, neptunRaw } from "./ingest.mjs";
 import { notifyFromState, pushPublicKey, upsertPushSub, removePushSub, sendTestPush } from "./push.mjs";
 import { activeReports, addReport, horizonFromFusion, hydrateReportsFromDb, loadFixtures, statusFromFusion, withdrawReport } from "./horizon.mjs";
@@ -36,6 +36,8 @@ import {
   verifyPowSolution,
 } from "./security.mjs";
 import { search } from "./search.mjs";
+import { OPS_ENABLED, opsAllowed, opsStatus, opsSubscribe, opsTest, opsUnsubscribe, startOps } from "./ops.mjs";
+import { contextSnapshot, startContext } from "./context.mjs";
 import { starlinkTime } from "./starlinktime.mjs";
 import { starlinkDish } from "./starlinkdish.mjs";
 import { ADMIN_READY, gminaAt, gminaById, gminaInfo, powiatById, powiatInfo } from "./admin.mjs";
@@ -61,6 +63,11 @@ app.use(securityHeaders({ isProd }));
 // Generous backstop only: a mobile carrier's CGNAT puts hundreds of real users behind one address,
 // and during an alarm they all poll at once. Floods are Cloudflare's job; writes have tight limits below.
 app.use("/api", rateLimit({ windowMs: 60_000, max: 3000, name: "api" }));
+// Threat data must not sit in the CDN: Cloudflare honours this header ahead of Cache-Control (browsers never see it).
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cloudflare-CDN-Cache-Control", "no-store");
+  next();
+});
 app.use(express.json({ limit: "32kb" }));
 
 const writeLimit = rateLimit({ windowMs: 10 * 60_000, max: 20, name: "zapis" });
@@ -256,6 +263,11 @@ app.get("/api/environment", (req, res) => {
   sendCached(req, res, "environment", { ...env, hydro_gauges: hydroGaugeStats() }, "public, max-age=120");
 });
 
+/** Space weather (NOAA SWPC Kp) and CERT Polska posts: context, never part of the threat level (see server/context.mjs). */
+app.get("/api/context", (req, res) => {
+  sendCached(req, res, "context", contextSnapshot(), "public, max-age=120");
+});
+
 /** Border-belt situational awareness: OPSEC-gated civilian webcams, crossings, buffer zone, METAR & road disruptions. */
 let borderBody = null;
 let borderKey = null;
@@ -376,25 +388,6 @@ app.get("/api/history/bundle", (req, res) => {
   }
   sendCached(req, res, `history:${hours}`, sliced, "public, max-age=30");
 });
-
-/** The last `hours` of the rolling bundle, with t0 and sample indices re-based. */
-function sliceHistory(bundle, hours) {
-  const n = Math.min(bundle.n, Math.round((hours * 3600) / bundle.step_s));
-  const skip = bundle.n - n;
-  if (!skip) return bundle;
-  return {
-    ...bundle,
-    hours,
-    n,
-    t0: new Date(new Date(bundle.t0).getTime() + skip * bundle.step_s * 1000).toISOString(),
-    max_pl: bundle.max_pl.slice(skip),
-    voivodeships: Object.fromEntries(Object.entries(bundle.voivodeships).map(([id, arr]) => [id, arr.slice(skip)])),
-    objects: bundle.objects.map((o) => ({
-      ...o,
-      samples: o.samples.filter((s) => s.t >= skip).map((s) => ({ ...s, t: s.t - skip })),
-    })),
-  };
-}
 
 app.get("/api/meta", (_req, res) => {
   res.json({ voivodeships: VOIV, demo: false, attribution: "https://neptun.in.ua/", pushKey: pushPublicKey() });
@@ -526,6 +519,28 @@ app.delete("/api/reports/:id", writeLimit, (req, res) => {
   res.status(ok ? 200 : 404).json({ ok });
 });
 
+/**
+ * Operator panel (/app/operator): source health and outage alerts, only with ZORYA_OPS_KEY. All POST, so neither a CDN
+ * nor a browser ever stores the answers; without a key on the server the routes do not exist.
+ */
+const opsLimit = rateLimit({ windowMs: 10 * 60_000, max: 60, name: "operator" });
+app.post("/api/ops/:action", opsLimit, async (req, res, next) => {
+  if (!OPS_ENABLED) return next();
+  res.removeHeader("Access-Control-Allow-Origin");
+  res.setHeader("Cache-Control", "no-store");
+  if (!opsAllowed(req)) return res.status(401).json({ error: "zły klucz operatora" });
+  const endpoint = String(req.body?.endpoint || "");
+  try {
+    if (req.params.action === "subscribe") opsSubscribe(req.body?.subscription);
+    else if (req.params.action === "unsubscribe") opsUnsubscribe(endpoint);
+    else if (req.params.action === "test") await opsTest(endpoint);
+    else if (req.params.action !== "status") return next();
+    res.json(opsStatus(req.body?.subscription?.endpoint || endpoint));
+  } catch (err) {
+    res.status(400).json({ error: String(err.message || "błąd").slice(0, 120) });
+  }
+});
+
 app.use("/api", (_req, res) => res.status(404).json({ error: "brak" }));
 
 if (isProd) {
@@ -626,6 +641,7 @@ function buildRevFrame() {
   const bal = balticSnapshot(gnss);
   const env = environmentSnapshot();
   const brd = currentBorderBody();
+  const ctx = contextSnapshot();
   const revs = {
     ua: `${ua.generated_at || ""}:${ua.objects?.length ?? 0}`,
     local: `${loc.generated_at || ""}:${loc.items?.length ?? 0}`,
@@ -635,6 +651,7 @@ function buildRevFrame() {
     pse: `${pse.fetched_at || ""}:${pse.status}`,
     baltic: `${bal.fetched_at || ""}:${bal.items?.length ?? 0}:${bal.ais?.vessel_count ?? 0}:${bal.ais?.anomaly_count ?? 0}`,
     env: `${env.generated_at || ""}:${env.radiation?.anomaly_count ?? 0}:${env.fires?.items?.length ?? 0}:${env.seismic?.count_24h ?? 0}:${env.air?.elevated_count ?? 0}`,
+    context: `${ctx.space.fetched_at || ""}:${ctx.cyber.fetched_at || ""}`,
     border: `${brd.metar?.fetched_at || ""}:${brd.cameras_blackout}:${brd.roads.length}:${brd.rail?.length ?? 0}`,
   };
   return JSON.stringify({ type: "rev", revs });
@@ -728,7 +745,7 @@ async function cycle() {
       watchdog.record(src.id, {
         name: src.name || src.id,
         ok: !!src.ok && src.diode !== "dead",
-        records: src.count ?? (src.ok ? 1 : 0),
+        records: src.id === "adsb" ? src.records : src.ok ? 1 : 0,
         error: src.message || null,
         latencyMs: now - t0,
         expectNonEmpty: src.id === "adsb",
@@ -785,6 +802,25 @@ server.listen(PORT, HOST, () => {
   startBaltic();
   startEnvironment();
   startBorder();
+  startContext();
+  startOps({
+    port: PORT,
+    dataDir: process.env.ZORYA_DATA_DIR || path.join(root, "server"),
+    collect: () => ({
+      state,
+      tracker: trackerHealth(),
+      local: localStore.snapshot(),
+      notam: notamSnapshot(),
+      zones: airspaceSnapshot(),
+      net: netOutagesSnapshot(),
+      gnss: gnssSnapshot(),
+      pse: pseSnapshot(),
+      baltic: balticSnapshot(),
+      env: environmentSnapshot(),
+      metar: currentBorderBody().metar,
+      context: contextSnapshot(),
+    }),
+  });
 });
 
 function shutdown() {

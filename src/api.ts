@@ -6,6 +6,7 @@ import areasFile from "./fixtures/areas.json";
 import type { AreaRef, AreaStatus, EventItem, HorizonPayload, Level, Signal, Source, StatusPayload } from "./model";
 import { SOURCE_KIND } from "./model";
 import { fixtureParam } from "./nav";
+import { liveUrl, onceUrl } from "./net";
 import { useStore } from "./store";
 import type { AdsbContext, FeedRevs, FusionState, HistoryBundle, SeismicContext, StormContext } from "./types";
 
@@ -155,7 +156,7 @@ export function landingHeroHorizon(): HorizonPayload {
 }
 
 async function getJson<T>(url: string): Promise<T> {
-  const r = await fetch(url);
+  const r = await fetch(liveUrl(url));
   if (!r.ok) throw new Error(`${url} ${r.status}`);
   return r.json() as Promise<T>;
 }
@@ -232,51 +233,111 @@ async function solveBrowserPow(challenge: string, bits: number): Promise<string>
   }
 }
 
-export async function postReport(body: {
+interface ReportBody {
   kind: string;
   observed_at: string;
   location: { lat: number; lon: number; rounded_m: 500 };
   note: string;
   area_id?: string;
-}): Promise<{ id: string; withdraw_until: string; storm_context?: StormContext; adsb_context?: AdsbContext; seismic_context?: SeismicContext; queued?: boolean }> {
+}
+export interface ReportResult {
+  id: string;
+  withdraw_until?: string;
+  storm_context?: StormContext;
+  adsb_context?: AdsbContext;
+  seismic_context?: SeismicContext;
+  queued?: boolean;
+}
+
+/** The server answered and said no: sending the same report again will not help. */
+export class ReportRejected extends Error {}
+
+async function sendReport(body: ReportBody): Promise<ReportResult> {
   const base = root(useStore.getState().backendUrl || "");
+  let pow: { challenge: string; nonce: string } | undefined;
+  const chRes = await fetch(onceUrl(`${base}/api/reports/challenge`), { cache: "no-store" });
+  if (chRes.ok) {
+    const ch = (await chRes.json()) as { challenge: string; bits: number };
+    if (ch?.challenge && ch.bits > 0) pow = { challenge: ch.challenge, nonce: await solveBrowserPow(ch.challenge, ch.bits) };
+  }
+  const r = await fetch(`${base}/api/reports`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(pow ? { ...body, pow } : body),
+  });
+  if (r.ok) return r.json();
+  if (r.status === 400 || r.status === 413) {
+    const msg = await r.json().then((d: { error?: string }) => d.error, () => undefined);
+    throw new ReportRejected(msg || "serwer odrzucił zgłoszenie");
+  }
+  throw new Error(`report ${r.status}`);
+}
+
+const QUEUE_KEY = "zorya-report-queue";
+type QueuedReport = ReportBody & { id: string };
+
+function readQueue(): QueuedReport[] {
   try {
-    let pow: { challenge: string; nonce: string } | undefined;
-    try {
-      const chRes = await fetch(`${base}/api/reports/challenge`);
-      if (chRes.ok) {
-        const ch = (await chRes.json()) as { challenge: string; bits: number };
-        if (ch?.challenge && ch.bits > 0) {
-          const nonce = await solveBrowserPow(ch.challenge, ch.bits);
-          pow = { challenge: ch.challenge, nonce };
-        }
-      }
-    } catch {
-      /* offline or pow disabled */
-    }
-    const r = await fetch(`${base}/api/reports`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(pow ? { ...body, pow } : body),
-    });
-    if (!r.ok) throw new Error("report");
-    return r.json();
+    const q = JSON.parse(localStorage.getItem(QUEUE_KEY) || "[]");
+    return Array.isArray(q) ? q : [];
   } catch {
+    return [];
+  }
+}
+function writeQueue(q: QueuedReport[]) {
+  try {
+    localStorage.setItem(QUEUE_KEY, JSON.stringify(q.slice(-30)));
+  } catch {
+    /* storage full or blocked */
+  }
+}
+
+/** Sends the report, or keeps it on the device when there is no connection (see flushReportQueue). */
+export async function postReport(body: ReportBody): Promise<ReportResult> {
+  try {
+    return await sendReport(body);
+  } catch (err) {
+    if (err instanceof ReportRejected) throw err;
     const id = `r-${Date.now().toString(36)}`;
-    const withdraw = new Date(Date.now() + 10 * 60_000).toISOString();
-    const queued = { id, withdraw_until: withdraw, queued: true };
-    try {
-      const pending = JSON.parse(localStorage.getItem("zorya-report-queue") || "[]") as unknown[];
-      pending.push({ ...body, id });
-      localStorage.setItem("zorya-report-queue", JSON.stringify(pending.slice(-30)));
-    } catch {
-      /* ignore */
+    writeQueue([...readQueue(), { ...body, id }]);
+    return { id, queued: true };
+  }
+}
+
+/** Reports older than this say nothing about the current situation and are dropped instead of sent late. */
+const QUEUE_MAX_AGE_MS = 2 * 3600_000;
+let flushing = false;
+
+/** Sends the reports saved while offline, oldest first; stops at the first network failure. */
+export async function flushReportQueue(): Promise<void> {
+  if (flushing || !readQueue().length) return;
+  flushing = true;
+  try {
+    for (const { id, ...body } of readQueue()) {
+      const drop = () => writeQueue(readQueue().filter((r) => r.id !== id));
+      const known = useStore.getState().reports.find((r) => r.id === id);
+      if (known?.state === "withdrawn" || !(Date.now() - Date.parse(body.observed_at) <= QUEUE_MAX_AGE_MS)) {
+        useStore.getState().withdrawReport(id);
+        drop();
+        continue;
+      }
+      try {
+        const res = await sendReport(body);
+        useStore.getState().reportSent(id, { id: res.id, withdraw_until: res.withdraw_until });
+        drop();
+      } catch (err) {
+        if (!(err instanceof ReportRejected)) return;
+        useStore.getState().withdrawReport(id);
+        drop();
+      }
     }
-    return queued;
+  } finally {
+    flushing = false;
   }
 }
 
 export async function deleteReport(id: string): Promise<void> {
+  writeQueue(readQueue().filter((r) => r.id !== id));
   try {
     await fetch(`/api/reports/${encodeURIComponent(id)}`, { method: "DELETE" });
   } catch {
@@ -322,13 +383,13 @@ function root(backendUrl: string) {
 }
 
 export async function fetchState(backendUrl: string): Promise<FusionState> {
-  const r = await fetch(`${root(backendUrl) || ""}/api/state`);
+  const r = await fetch(liveUrl(`${root(backendUrl) || ""}/api/state`));
   if (!r.ok) throw new Error(`state ${r.status}`);
   return r.json();
 }
 
 export async function fetchHistory(backendUrl: string, hours = 12): Promise<HistoryBundle> {
-  const r = await fetch(`${root(backendUrl) || ""}/api/history/bundle?hours=${hours}`);
+  const r = await fetch(liveUrl(`${root(backendUrl) || ""}/api/history/bundle?hours=${hours}`, 60_000));
   if (!r.ok) throw new Error(`history ${r.status}`);
   return r.json();
 }

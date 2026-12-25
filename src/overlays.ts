@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
 import { fmtDayTime } from "./format";
+import { liveUrl } from "./net";
 import { useStore } from "./store";
 import type {
   AirspaceSnapshot,
   BalticSnapshot,
   BorderSnapshot,
+  ContextSnapshot,
   EnvironmentSnapshot,
   GnssSnapshot,
   LocalAlert,
@@ -34,7 +36,7 @@ function usePolled<T>(path: string, ms: number, apply: (data: T) => void, revKey
       inflight.current = true;
       try {
         const base = (useStore.getState().backendUrl || "").replace(/\/$/, "");
-        const r = await fetch(`${base}${path}`);
+        const r = await fetch(liveUrl(`${base}${path}`));
         if (r.ok && !stop) apply((await r.json()) as T);
       } catch {
         /* keep the last snapshot (or Service Worker offline cache) */
@@ -70,7 +72,7 @@ function usePolled<T>(path: string, ms: number, apply: (data: T) => void, revKey
     if (isInitial) return; // initial mount already fetched above
     if (document.visibilityState !== "visible") return;
     const base = (useStore.getState().backendUrl || "").replace(/\/$/, "");
-    fetch(`${base}${path}`)
+    fetch(liveUrl(`${base}${path}`))
       .then((r) => (r.ok ? (r.json() as Promise<T>) : null))
       .then((d) => {
         if (d) apply(d);
@@ -89,6 +91,8 @@ const applyBaltic = (d: BalticSnapshot) => useStore.getState().setBaltic(d);
 const applyEnv = (d: EnvironmentSnapshot) => useStore.getState().setEnvironment(d);
 const applyBorder = (d: BorderSnapshot) => useStore.getState().setBorder(d);
 
+const applyContext = (d: ContextSnapshot) => useStore.getState().setContext(d);
+
 /** Map & resilience side feeds: driven by WebSocket revisions with fallback timer. */
 export function useMapFeeds() {
   usePolled("/api/ua-threats", 30_000, applyUa, "ua");
@@ -100,6 +104,7 @@ export function useMapFeeds() {
   usePolled("/api/baltic", 300_000, applyBaltic, "baltic");
   usePolled("/api/environment", 300_000, applyEnv, "env");
   usePolled("/api/border", 120_000, applyBorder, "border");
+  usePolled("/api/context", 600_000, applyContext, "context");
 }
 
 // ---- local alerts ----------------------------------------------------------------------------

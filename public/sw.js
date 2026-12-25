@@ -1,5 +1,5 @@
 /* Zorya service worker — app shell, Polish/UA contour geometry, last live state, bounded tile LRU & Web Push */
-const CACHE = "zorya-v9";
+const CACHE = "zorya-v10";
 const TILE_CACHE = "zorya-tiles-v1";
 const MAX_TILES = 160;
 
@@ -31,6 +31,7 @@ const CACHED_API_PATHS = new Set([
   "/api/baltic",
   "/api/environment",
   "/api/border",
+  "/api/context",
   "/api/place",
 ]);
 
@@ -110,6 +111,10 @@ self.addEventListener("fetch", (event) => {
 
   if (url.origin !== self.location.origin) return;
 
+  // Live requests carry a time bucket (`_t`, see src/net.ts) against CDN caching; offline copies are stored without it.
+  const cacheKey = new URL(url);
+  cacheKey.searchParams.delete("_t");
+
   if (url.pathname.startsWith("/api") || url.pathname.startsWith("/ws")) {
     if (CACHED_API_PATHS.has(url.pathname) || url.pathname.startsWith("/api/shelters")) {
       event.respondWith(
@@ -117,12 +122,12 @@ self.addEventListener("fetch", (event) => {
           .then((res) => {
             if (res.ok && res.status === 200) {
               const copy = res.clone();
-              caches.open(CACHE).then((c) => c.put(event.request, copy));
+              caches.open(CACHE).then((c) => c.put(cacheKey.href, copy));
             }
             return res;
           })
           .catch(async () => {
-            const hit = await caches.match(event.request);
+            const hit = await caches.match(cacheKey.href);
             return hit || new Response(JSON.stringify({ error: "offline", offline: true }), { status: 503, headers: { "Content-Type": "application/json" } });
           })
       );
